@@ -389,7 +389,7 @@ namespace Borealis.Gpu
 		// functions were compiled from)
 		nint LibraryOf( UInt128 shader, string entry, MslStage stage, UInt128 map, MslUnit unit, string pipeline, bool dropDepth )
 		{
-			var key = (shader, entry, (int)stage, map, (fastMath ? (UInt128)1 : 0) | (dropDepth ? (UInt128)2 : 0));
+			var key = (shader, entry, (int)stage, map, ((UInt128)mathMode << 1) | (dropDepth ? (UInt128)1 : 0));
 			if ( libraries.TryGetValue( key, out var made ) ) return made;
 
 			lock ( libraryLock )
@@ -399,7 +399,7 @@ namespace Borealis.Gpu
 
 				var options = ObjC.New( ObjC.Class( "MTLCompileOptions" ) );
 				ObjC.Send( options, Sel.setLanguageVersion_, MTLLibrary.LanguageVersion3_2 );
-				ObjC.Send( options, Sel.setMathMode_, fastMath ? MTLLibrary.MathFast : MTLLibrary.MathSafe );
+				ObjC.Send( options, Sel.setMathMode_, mathMode );
 				nint error = 0;
 				var library = ObjC.Send( Mtl, Sel.newLibraryWithSource_options_error_, ObjC.NSString( unit.Source ), options, (nint)(&error) );
 				ObjC.Release( options );

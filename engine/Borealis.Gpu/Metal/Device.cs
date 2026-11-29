@@ -30,7 +30,8 @@ public sealed unsafe partial class Device : IDisposable
 	internal readonly nint Fence;
 
 	readonly Action<DeviceMessage> message;
-	readonly bool fastMath;
+	// MTLMathMode the shaders compile with
+	readonly nint mathMode;
 	readonly Metal.MslTranslator translator;
 	volatile bool disposed;
 
@@ -84,7 +85,14 @@ public sealed unsafe partial class Device : IDisposable
 		message = options.Message;
 		FramesInFlight = Math.Clamp( options.FramesInFlight, 1, 4 );
 		checkBarrierLayouts = options.Validation;
-		fastMath = Environment.GetEnvironmentVariable( "BOREALIS_METAL_FASTMATH" ) == "1";
+		// Relaxed: the fast optimisations, but infinities and NaNs kept, which shaders test for (isnan) to clean their history
+		// buffers. 20% more frames than safe in nrp; BOREALIS_METAL_MATH=safe or fast picks another
+		mathMode = Environment.GetEnvironmentVariable( "BOREALIS_METAL_MATH" ) switch
+		{
+			"safe" => MTLLibrary.MathSafe,
+			"fast" => MTLLibrary.MathFast,
+			_ => MTLLibrary.MathRelaxed,
+		};
 
 		Mtl = ObjC.CreateSystemDefaultDevice();
 		if ( Mtl == 0 ) throw new GpuException( "There's no Metal device" );
