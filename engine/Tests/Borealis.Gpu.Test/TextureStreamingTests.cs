@@ -1184,6 +1184,7 @@ public class TextureStreamingTests : GpuTest
 		Assert.AreEqual( stream.TailTop, stream.TopFor( 1 ) );
 	}
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Video memory full: a build whose image can't be made is dropped and the texture keeps the mips it has, nothing throws,
 	/// and once there's room again it grows. A capped budget (<see cref="Device.MemoryBudgetLimit"/>) makes it give mips back
@@ -1239,6 +1240,7 @@ public class TextureStreamingTests : GpuTest
 
 		Device.WaitIdle();
 	}
+#endif
 
 	/// <summary>
 	/// The texture quality's largest side (<see cref="BackendDevice.TextureMaxSide"/>): asked for every mip, a texture grows only
@@ -1575,6 +1577,7 @@ public class TextureStreamingTests : GpuTest
 		Device.WaitIdle();
 	}
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// A streamed texture in a block being emptied (defragmenting) is copied into new memory on the GPU between frames and
 	/// swapped in under its handle: an image elsewhere, with every mip, its materials' versions as they were.
@@ -1613,6 +1616,8 @@ public class TextureStreamingTests : GpuTest
 		Assert.IsTrue( backend.Streamer.Moved >= 1 );
 		Device.WaitIdle();
 	}
+#endif
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Kept images destroyed since they were kept are forgotten while a block drains, shortening the list the pass is going
 	/// through: the pass stops at its new end. It went past it, out of range, every frame a lightmap bake made and freed
@@ -1648,6 +1653,7 @@ public class TextureStreamingTests : GpuTest
 		Device.Destroy( images[2] );
 		Device.WaitIdle();
 	}
+#endif
 
 	/// <summary>
 	/// A big whole texture read ahead (<see cref="BackendDevice.LoadTextureAsync"/>, as a map's lightmaps are) has its mips

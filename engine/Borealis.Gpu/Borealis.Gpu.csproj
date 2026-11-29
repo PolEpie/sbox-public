@@ -28,4 +28,49 @@
     <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
   </PropertyGroup>
 
+  <!--
+    The backend is chosen when this assembly is built: the default is Vulkan, -p:GpuBackend=Metal builds the same assembly from
+    the shared files and Metal/. Device and CommandList are sealed classes the renderer above calls directly, so there's no
+    runtime switch between them.
+  -->
+
+  <ItemGroup Condition="'$(GpuBackend)' != 'Metal'">
+    <Compile Remove="Metal\**" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(GpuBackend)' == 'Metal'">
+    <Compile Remove="BindlessTable.cs" />
+    <Compile Remove="CommandList.cs" />
+    <Compile Remove="Counters\Gpa.cs" />
+    <Compile Remove="Counters\GpuCounters.cs" />
+    <Compile Remove="Device.cs" />
+    <Compile Remove="Device.AddressBindings.cs" />
+    <Compile Remove="Device.BindingSets.cs" />
+    <Compile Remove="Device.Counters.cs" />
+    <Compile Remove="Device.DeferredPipelines.cs" />
+    <Compile Remove="Device.GraphicsPipelines.cs" />
+    <Compile Remove="Device.Lost.cs" />
+    <Compile Remove="Device.Markers.cs" />
+    <Compile Remove="Device.Native.cs" />
+    <Compile Remove="Device.Relocation.cs" />
+    <Compile Remove="Device.Resources.cs" />
+    <Compile Remove="Device.ShaderStatistics.cs" />
+    <Compile Remove="Device.Submit.cs" />
+    <Compile Remove="Device.Watch.cs" />
+    <Compile Remove="Device.Zones.cs" />
+    <Compile Remove="Memory\MemoryAllocator.cs" />
+    <Compile Remove="Memory\MemoryBlock.cs" />
+    <Compile Remove="OcclusionQueries.cs" />
+    <Compile Remove="PipelineStatistics.cs" />
+    <Compile Remove="Surface.cs" />
+    <Compile Remove="SwapChain.cs" />
+    <Compile Remove="Timestamps.cs" />
+    <Compile Remove="Vulkan\VkApi.cs" />
+    <Compile Remove="Vulkan\VkStructs.cs" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(GpuBackend)' == 'Metal'">
+    <DefineConstants>$(DefineConstants);BOREALIS_METAL</DefineConstants>
+  </PropertyGroup>
+
 </Project>

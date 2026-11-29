@@ -15,6 +15,7 @@ public class DeviceTests : GpuTest
 {
 	TextureHandle Target( int width, int height ) => Device.CreateTexture( TextureInfo.RenderTarget( width, height, Format.RGBA8Unorm, name: "Target" ) );
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Binding a slot again with the bindings it last wrote binds that set again; other bindings write another, as does
 	/// everything with the reuse off.
@@ -44,6 +45,7 @@ public class DeviceTests : GpuTest
 		for ( int round = 0; round < 10; round++ ) TakeAndGiveBack( 4 );
 		Assert.AreEqual( madeTaking, Device.DescriptorPoolsMadeTaking, "taken from the spares, not made where asked" );
 	}
+#endif
 
 	/// <summary>
 	/// The device lists its live textures with their descriptions and memory (the editor's GPU resource viewer): a new one
@@ -120,6 +122,7 @@ public class DeviceTests : GpuTest
 		Device.Wait( Device.Submit( list ) );
 	}
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Two moves of one image with nothing recorded between (a block leaving its target readable, and the next drawing into
 	/// it again) are one barrier, from where the first started to where the second ends: barriers in one call aren't ordered
@@ -149,6 +152,7 @@ public class DeviceTests : GpuTest
 		Assert.AreEqual( ((byte)0, (byte)255, (byte)0, (byte)255), Pixel( ReadBack( target, ImageLayout.ColorTarget ), 64, 10, 10 ) );
 		Assert.AreEqual( ((byte)0, (byte)0, (byte)255, (byte)255), Pixel( ReadBack( other, ImageLayout.ColorTarget ), 64, 10, 10 ) );
 	}
+#endif
 
 	/// <summary>
 	/// A scope's render area is the smallest of its targets, resolve targets included (a depth or resolve target a size behind
@@ -554,6 +558,7 @@ public class DeviceTests : GpuTest
 		Assert.AreNotEqual( clear, right, "the pattern cube is drawn" );
 	}
 
+#if !BOREALIS_METAL
 	[TestMethod]
 	public void DrawAndDispatchSharePartialPushConstantsAcrossBindPoints()
 	{
@@ -605,6 +610,7 @@ public class DeviceTests : GpuTest
 		Assert.AreEqual( (byte)255, Pixel( graphicsPixels, size, size / 2, size / 2 ).A, "graphics read the scale pushed against compute" );
 		Assert.AreEqual( (byte)0, Pixel( graphicsPixels, size, 0, 0 ).A, "graphics kept the rest of its push constants" );
 	}
+#endif
 
 	/// <summary>
 	/// Compute writes a texture through the bindless storage table, and the texture reads back as written.
@@ -894,6 +900,7 @@ public class DeviceTests : GpuTest
 		Assert.AreEqual( baseline, Device.MemoryUsage.Used, "freed once its frame finished" );
 	}
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// The memory map lists every block the allocator holds with what's allocated in it, in address order: its blocks add up to
 	/// what the device reserved and uses, and a new buffer is in one of them.
@@ -918,6 +925,7 @@ public class DeviceTests : GpuTest
 		Assert.IsTrue( map.Any( x => !x.Images && x.Allocations.Any( a => a.Size >= 1 << 20 ) ), "the buffer is in a buffer block" );
 		Device.Destroy( buffer );
 	}
+#endif
 
 	/// <summary>
 	/// Bindless slots are handed out in linear/sRGB pairs and reused once freed.
@@ -939,6 +947,7 @@ public class DeviceTests : GpuTest
 		Assert.AreEqual( freed, Device.BindlessIndex( c ) );
 	}
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Inconclusive where the driver keeps nothing in a pipeline cache: its data is only the 32-byte header however many
 	/// pipelines were made (Lavapipe), so there's nothing to save or load.
@@ -963,7 +972,9 @@ public class DeviceTests : GpuTest
 		using ( new SampleScene( second, Format.RGBA8Unorm ) ) { }
 		Assert.IsTrue( second.GetPipelineCacheData().Length >= data.Length / 2 );
 	}
+#endif
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// A device with a pipeline cache folder saves its cache there when disposed, after making pipelines, and the next
 	/// device for the same GPU loads it; a device that made none since loading doesn't write it again.
@@ -1000,7 +1011,9 @@ public class DeviceTests : GpuTest
 			if ( Directory.Exists( folder ) ) Directory.Delete( folder, true );
 		}
 	}
+#endif
 
+#if !BOREALIS_METAL
 	/// <summary>
 	/// Saving the pipeline cache reads it into native memory, not a managed array: a map's cache runs to hundreds of MiB,
 	/// and each save in the game put that much on the large object heap. The file is written through its handle, so a save
@@ -1039,6 +1052,7 @@ public class DeviceTests : GpuTest
 			if ( Directory.Exists( folder ) ) Directory.Delete( folder, true );
 		}
 	}
+#endif
 
 	/// <summary>
 	/// A cache the size of a big map's (Construct's runs to about 300 MiB) is within what's saved, and a large one is saved

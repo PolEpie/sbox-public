@@ -44,4 +44,31 @@
 		<None Include="..\..\..\game\bin\osxarm64\libvulkan_kosmickrisp.dylib" Link="libvulkan_kosmickrisp.dylib" CopyToOutputDirectory="PreserveNewest" Visible="false" Condition="Exists('..\..\..\game\bin\osxarm64\libvulkan_kosmickrisp.dylib')" />
 	</ItemGroup>
 
+	<!-- The Metal build of Borealis.Gpu (-p:GpuBackend=Metal) has no Vulkan objects, allocator or counters for these to test -->
+	<PropertyGroup Condition="'$(GpuBackend)' == 'Metal'">
+		<DefineConstants>$(DefineConstants);BOREALIS_METAL</DefineConstants>
+	</PropertyGroup>
+
+	<ItemGroup Condition="'$(GpuBackend)' == 'Metal'">
+		<Compile Remove="DeviceLostTests.cs" />
+		<Compile Remove="GpuCounterTests.cs" />
+		<Compile Remove="LayoutPlanTests.cs" />
+		<Compile Remove="LayoutTests.cs" />
+		<Compile Remove="MemoryAllocatorTests.cs" />
+		<Compile Remove="AddressBindingTests.cs" />
+		<Compile Remove="MarkerTests.cs" />
+		<Compile Remove="PipelineLayoutRaceTests.cs" />
+		<Compile Remove="MemoryBlockTests.cs" />
+		<Compile Remove="MemoryTypeTests.cs" />
+		<Compile Remove="RelocationTests.cs" />
+		<Compile Remove="SdlWindowTests.cs" />
+		<Compile Remove="TemporalUpscalerTests.cs" />
+		<Compile Remove="UploadPageTests.cs" />
+		<Compile Remove="ValidationMessageTests.cs" />
+		<Compile Remove="VkCheckTests.cs" />
+		<Compile Remove="PipelineLibraryTests.cs" />
+		<!-- SPIRV-Cross, which the Metal device translates shaders with -->
+		<None Include="..\..\..\game\bin\osxarm64\libspirv-cross-c-shared.dylib" Link="libspirv-cross-c-shared.dylib" CopyToOutputDirectory="PreserveNewest" Visible="false" Condition="Exists('..\..\..\game\bin\osxarm64\libspirv-cross-c-shared.dylib')" />
+	</ItemGroup>
+
 </Project>
