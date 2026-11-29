@@ -208,7 +208,6 @@ namespace Borealis.Gpu
 			CheckSets( info.Sets );
 			var started = Stopwatch.GetTimestamp();
 			var made = MakeCompute( info );
-			Console.Error.WriteLine( $"DBG compute {info.Name} threads {made.Threads.Width}x{made.Threads.Height}x{made.Threads.Depth} sizes {made.NeedsBufferSizes} dyn {made.DynamicOffsets}" );
 			Interlocked.Add( ref computeTicks, Stopwatch.GetTimestamp() - started );
 			Interlocked.Increment( ref computeMade );
 			Interlocked.Add( ref pipelineTicks, Stopwatch.GetTimestamp() - started );
@@ -328,7 +327,7 @@ namespace Borealis.Gpu
 
 		// The function a stage runs: its SPIR-V translated, the MSL compiled into a library (cached), the entry point taken with
 		// the stage's specialization constants as function constants. Retained.
-		nint MakeFunction( ShaderHandle shader, string entry, MslStage stage, SpecializationConstant[] constants, MslBindingMap map, string pipeline, out MslUnit unit )
+		nint MakeFunction( ShaderHandle shader, string entry, MslStage stage, SpecializationConstant[] constants, MslBindingMap map, string pipeline, out MslUnit unit, bool dropDepth = false )
 		{
 			byte[] spirv;
 			UInt128 hash;
@@ -341,7 +340,13 @@ namespace Borealis.Gpu
 			}
 
 			unit = translator.Translate( spirv, hash, entry, stage, map );
-			var library = LibraryOf( hash, entry ?? "main", stage, map.Signature, unit, pipeline );
+
+			// Metal wants a depth attachment format for a shader that writes depth; Vulkan lets a pass without one discard the write
+			if ( dropDepth && stage == MslStage.Fragment && unit.Source.Contains( "[[depth(", StringComparison.Ordinal ) )
+				unit = new MslUnit { Source = DropDepthWrites( unit.Source ), EntryName = unit.EntryName, LocalSize = unit.LocalSize, NeedsBufferSizes = unit.NeedsBufferSizes, Constants = unit.Constants };
+			else dropDepth = false;
+
+			var library = LibraryOf( hash, entry ?? "main", stage, map.Signature, unit, pipeline, dropDepth );
 
 			using var pool = new AutoreleasePool();
 			var name = ObjC.NSString( unit.EntryName );
@@ -382,9 +387,9 @@ namespace Borealis.Gpu
 
 		// The library of a translated shader: made once per translation, kept for the device's life (a library holds what its
 		// functions were compiled from)
-		nint LibraryOf( UInt128 shader, string entry, MslStage stage, UInt128 map, MslUnit unit, string pipeline )
+		nint LibraryOf( UInt128 shader, string entry, MslStage stage, UInt128 map, MslUnit unit, string pipeline, bool dropDepth )
 		{
-			var key = (shader, entry, (int)stage, map, fastMath ? (UInt128)1 : 0);
+			var key = (shader, entry, (int)stage, map, (fastMath ? (UInt128)1 : 0) | (dropDepth ? (UInt128)2 : 0));
 			if ( libraries.TryGetValue( key, out var made ) ) return made;
 
 			lock ( libraryLock )
@@ -402,6 +407,19 @@ namespace Borealis.Gpu
 				libraries[key] = library;
 				return library;
 			}
+		}
+
+		// The output member and the stores to it, as SPIRV-Cross writes them: one statement a line
+		static string DropDepthWrites( string source )
+		{
+			var kept = new List<string>();
+			foreach ( var line in source.Split( '\n' ) )
+			{
+				if ( line.Contains( "[[depth(", StringComparison.Ordinal ) || line.Contains( ".gl_FragDepth =", StringComparison.Ordinal ) ) continue;
+				kept.Add( line );
+			}
+
+			return string.Join( '\n', kept );
 		}
 
 		MadeState MakeGraphics( in GraphicsPipelineInfo info )
@@ -464,7 +482,7 @@ namespace Borealis.Gpu
 			{
 				if ( info.FragmentShader.IsValid )
 				{
-					fragment = MakeFunction( info.FragmentShader, info.FragmentEntry, MslStage.Fragment, info.FragmentConstants, map, name, out var fragmentUnit );
+					fragment = MakeFunction( info.FragmentShader, info.FragmentEntry, MslStage.Fragment, info.FragmentConstants, map, name, out var fragmentUnit, info.DepthFormat == Format.Unknown );
 					needsSizes |= fragmentUnit.NeedsBufferSizes;
 				}
 
@@ -524,9 +542,11 @@ namespace Borealis.Gpu
 							if ( !read ) continue;
 							var layout = ObjC.Send( layouts, Sel.objectAtIndexedSubscript_, MetalAbi.VertexBufferIndex( b ) );
 							var buffer = info.VertexBuffers[b];
+
+							// A stream of stride 0 is one value for every vertex or instance, which Metal calls a constant step
 							ObjC.Send( layout, Sel.setStride_, Math.Max( buffer.Stride, 1 ) );
-							ObjC.Send( layout, Sel.setStepFunction_, buffer.StepRate == VertexStepRate.Instance ? MTLVertex.StepPerInstance : MTLVertex.StepPerVertex );
-							ObjC.Send( layout, Sel.setStepRate_, 1 );
+							ObjC.Send( layout, Sel.setStepFunction_, buffer.Stride == 0 ? MTLVertex.StepConstant : buffer.StepRate == VertexStepRate.Instance ? MTLVertex.StepPerInstance : MTLVertex.StepPerVertex );
+							ObjC.Send( layout, Sel.setStepRate_, buffer.Stride == 0 ? 0 : 1 );
 						}
 					}
 

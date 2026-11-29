@@ -209,6 +209,9 @@ public sealed unsafe partial class CommandList
 		CopyBufferToTextureRegion( BlitEncoder(), source, offset, texture, mip, layer, width, height, x, y, z, slices );
 	}
 
+	/// <summary>A row's bytes in a buffer copy: a depth stencil format copies its depth aspect alone, four bytes a texel, as Vulkan's depth copies do.</summary>
+	static int DepthAwareRowPitch( Format format, int width ) => format.HasStencil() ? width * 4 : format.RowPitch( width );
+
 	/// <summary>A mip's depth: its slices for a volume, else 1.</summary>
 	static int VolumeDepth( in TextureInfo info, int mip ) => info.Dimension == TextureDimension.Texture3D ? Math.Max( info.Depth >> mip, 1 ) : 1;
 
@@ -226,7 +229,7 @@ public sealed unsafe partial class CommandList
 		var depth = VolumeDepth( in record.Info, mip );
 		var encoder = BlitEncoder();
 		var buffer = device.Get( destination );
-		var rowPitch = record.Info.Format.RowPitch( width );
+		var rowPitch = DepthAwareRowPitch( record.Info.Format, width );
 		var options = record.Info.Format.HasStencil() ? MTLBlitOption.DepthFromDepthStencil : MTLBlitOption.None;
 		ObjC.SendCopyTextureToBufferOptions( encoder, Sel.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options_,
 			record.Image, layer, mip, new MTLOrigin(), new MTLSize { Width = width, Height = height, Depth = depth },
@@ -521,7 +524,7 @@ public sealed unsafe partial class CommandList
 	{
 		ref var record = ref device.Get( texture );
 		var depth = slices < 0 ? VolumeDepth( in record.Info, mip ) : slices;
-		var rowPitch = record.Info.Format.RowPitch( width );
+		var rowPitch = DepthAwareRowPitch( record.Info.Format, width );
 		var options = record.Info.Format.HasStencil() ? MTLBlitOption.DepthFromDepthStencil : MTLBlitOption.None;
 		ObjC.SendCopyBufferToTextureOptions( encoder, Sel.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options_,
 			device.Get( source ).Buffer, (nint)offset, rowPitch, rowPitch * height, new MTLSize { Width = width, Height = height, Depth = depth },

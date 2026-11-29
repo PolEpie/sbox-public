@@ -84,15 +84,15 @@ public sealed unsafe partial class CommandList
 			}
 		}
 
-		var allocation = AllocateUpload( record.IdCount * 8, 16 );
+		var allocation = AllocateUpload( record.Words * 8, 16 );
 		var data = allocation.Data;
 		data.Clear();
+		var buffer = device.Get( allocation.Buffer ).Buffer;
 		fixed ( byte* words = data )
 		{
-			device.WriteDescriptors( (ulong*)words, record, bindings );
+			device.WriteDescriptors( (ulong*)words, (ulong)ObjC.Send( buffer, Sel.gpuAddress ) + (ulong)allocation.Offset, record, bindings );
 		}
 
-		var buffer = device.Get( allocation.Buffer ).Buffer;
 		TransientSetsWritten++;
 		if ( device.ReusesTransientSets )
 		{
@@ -180,19 +180,13 @@ public sealed unsafe partial class CommandList
 		if ( (mask & DirtyPush) != 0 ) fixed ( byte* push = pushConstants ) BindBytes( graphics, MetalAbi.PushConstantsIndex, (nint)push, pushConstants.Length );
 	}
 
-	// Bind caller sets, packed in set order: the pipeline's dynamic slots are numbered the same way
+	// The offsets of caller sets 0 to 3, each set's at its own range (MslBindingMap.MaxDynamicPerSet): a pipeline reads only its own sets'
 	void ApplyDynamicOffsets( bool graphics )
 	{
-		Span<uint> packed = stackalloc uint[4 * MaxDynamicOffsets];
-		var count = 0;
-		for ( var set = 0; set < 4; set++ )
-		{
-			dynamicOffsets.AsSpan( set * MaxDynamicOffsets, dynamicCounts[set] ).CopyTo( packed[count..] );
-			count += dynamicCounts[set];
-		}
-
-		if ( count == 0 ) return;
-		fixed ( uint* offsets = packed ) BindBytes( graphics, MetalAbi.DynamicOffsetsIndex, (nint)offsets, count * sizeof( uint ) );
+		var any = false;
+		for ( var set = 0; set < 4; set++ ) any |= dynamicCounts[set] > 0;
+		if ( !any ) return;
+		fixed ( uint* offsets = dynamicOffsets ) BindBytes( graphics, MetalAbi.DynamicOffsetsIndex, (nint)offsets, dynamicOffsets.Length * sizeof( uint ) );
 	}
 
 	void Bind( int set, nint buffer, long position, ReadOnlySpan<uint> offsets )

@@ -101,6 +101,9 @@ namespace Borealis.Gpu
 
 		/// <summary>Ids the set takes: its argument buffer is that many 8-byte words (one more than its slots: where SPIRV-Cross's buffer sizes pointer goes).</summary>
 		public int IdCount;
+
+		/// <summary>8-byte words a set's allocation takes: its argument buffer, then the buffer sizes SPIRV-Cross reads, one <c>uint</c> a id.</summary>
+		public readonly int Words => IdCount + (IdCount + 1) / 2;
 	}
 
 	public sealed unsafe partial class Device

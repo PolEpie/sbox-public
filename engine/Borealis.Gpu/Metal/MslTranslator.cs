@@ -49,7 +49,10 @@ internal sealed class MslBindingMap
 
 	MslBindingMap() { }
 
-	/// <summary>Count of <see cref="BindingType.UniformBufferDynamic"/> slots over all sets; each one takes an offsets index.</summary>
+	/// <summary>Offsets a set can have: its dynamic slots take indices from this multiple of the set's number.</summary>
+	public const int MaxDynamicPerSet = 16; // CommandList.MaxDynamicOffsets
+
+	/// <summary>Count of <see cref="BindingType.UniformBufferDynamic"/> slots over all sets.</summary>
 	public int DynamicBufferCount { get; private set; }
 
 	/// <summary>Hash of every slot of every set, part of the translation key.</summary>
@@ -106,7 +109,8 @@ internal sealed class MslBindingMap
 						ordinal++;
 				}
 
-				indices[i] = dynamicBase + ordinal;
+				// Each set has a range of its own, so what the caller bound in the other sets never moves it
+				indices[i] = set * MaxDynamicPerSet + ordinal;
 			}
 
 			map.dynamicIndices[set] = indices;
@@ -168,7 +172,7 @@ internal sealed class MslBindingMap
 internal sealed class MslTranslator
 {
 	/// <summary>Translation version: bump when the options, binding rules or output format change. Part of the key.</summary>
-	public const int Version = 5;
+	public const int Version = 7;
 
 	readonly string diskFolder;
 	readonly ConcurrentDictionary<Key, MslUnit> units = new();
@@ -239,6 +243,7 @@ internal sealed class MslTranslator
 		try
 		{
 			words = SpirvPatch.Rewrite( spirv );
+			SpirvPatch.RenameMslKeywords( words );
 			moved = SpirvPatch.RemapSpecIds( words );
 		}
 		catch ( ArgumentException e )

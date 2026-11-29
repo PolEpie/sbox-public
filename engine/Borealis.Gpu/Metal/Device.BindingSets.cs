@@ -25,6 +25,7 @@ namespace Borealis.Gpu
 
 	public sealed unsafe partial class Device
 	{
+
 		internal readonly HandlePool<BindingSetRecord> BindingSets = new( "binding set" );
 		internal ref BindingSetRecord Get( BindingSetHandle handle ) => ref BindingSets.Get( handle.Index, handle.Generation );
 
@@ -62,7 +63,7 @@ namespace Borealis.Gpu
 		public BindingSetHandle CreateBindingSet( BindingLayoutHandle layout, ReadOnlySpan<Binding> bindings )
 		{
 			var layoutRecord = Get( layout );
-			var slice = Arena.Allocate( layoutRecord.IdCount );
+			var slice = Arena.Allocate( layoutRecord.Words );
 			List<Binding> held;
 			lock ( bindingSetPools ) held = freeBindingLists.TryPop( out var list ) ? list : new List<Binding>( bindings.Length );
 
@@ -70,7 +71,7 @@ namespace Borealis.Gpu
 			var gated = EnterGate();
 			try
 			{
-				WriteDescriptors( slice.Words, layoutRecord, bindings );
+				WriteDescriptors( slice, layoutRecord, bindings );
 				Track( held, bindings );
 				var (index, generation) = BindingSets.Add( record );
 				return new BindingSetHandle( index, generation );
@@ -95,7 +96,7 @@ namespace Borealis.Gpu
 			try
 			{
 				ref var record = ref Get( bindingSet );
-				WriteDescriptors( record.Slice.Words, Get( record.Layout ), bindings );
+				WriteDescriptors( record.Slice, Get( record.Layout ), bindings );
 				Track( record.Bindings, bindings );
 			}
 			finally
@@ -142,7 +143,7 @@ namespace Borealis.Gpu
 				}
 
 				if ( rewrites.Count == 0 ) continue;
-				WriteDescriptors( record.Slice.Words, Get( record.Layout ), CollectionsMarshal.AsSpan( rewrites ) );
+				WriteDescriptors( record.Slice, Get( record.Layout ), CollectionsMarshal.AsSpan( rewrites ) );
 				written += rewrites.Count;
 			}
 
@@ -262,8 +263,18 @@ namespace Borealis.Gpu
 		/// its slot's first id plus the array element (<see cref="MetalAbi.AssignIds"/>). A buffer is its GPU address plus the
 		/// binding's offset, a texture or sampler its <c>gpuResourceID</c>.
 		/// </summary>
-		internal void WriteDescriptors( ulong* words, in LayoutRecord layout, ReadOnlySpan<Binding> bindings )
+		internal void WriteDescriptors( in SetSlice slice, in LayoutRecord layout, ReadOnlySpan<Binding> bindings )
+			=> WriteDescriptors( slice.Words, (ulong)ObjC.Send( slice.Buffer, Sel.gpuAddress ) + (ulong)slice.Offset, layout, bindings );
+
+		/// <param name="words">The set's words: its ids, then the buffer sizes.</param>
+		/// <param name="layout">The set's layout.</param>
+		/// <param name="bindings">What to write.</param>
+		/// <param name="gpuAddress">Where <paramref name="words"/> is on the GPU: the buffer sizes pointer in the set's last id points past the ids.</param>
+		internal void WriteDescriptors( ulong* words, ulong gpuAddress, in LayoutRecord layout, ReadOnlySpan<Binding> bindings )
 		{
+			var sizes = (uint*)(words + layout.IdCount);
+			words[layout.IdCount - 1] = gpuAddress + (ulong)layout.IdCount * 8;
+
 			foreach ( ref readonly var binding in bindings )
 			{
 				var at = -1;
@@ -282,8 +293,12 @@ namespace Borealis.Gpu
 					case BindingType.UniformBuffer:
 					case BindingType.UniformBufferDynamic:
 					case BindingType.StorageBuffer:
-						words[id] = (ulong)ObjC.Send( Get( binding.Buffer ).Buffer, Sel.gpuAddress ) + (ulong)binding.Offset;
-						break;
+						{
+							ref var buffer = ref Get( binding.Buffer );
+							words[id] = (ulong)ObjC.Send( buffer.Buffer, Sel.gpuAddress ) + (ulong)binding.Offset;
+							sizes[id] = (uint)(binding.Size != 0 ? binding.Size : buffer.Size - binding.Offset);
+							break;
+						}
 
 					case BindingType.SampledTexture:
 						{

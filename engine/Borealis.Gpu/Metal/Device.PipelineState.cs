@@ -101,8 +101,8 @@ namespace Borealis.Gpu
 				var descriptor = ObjC.New( ObjC.Class( "MTLDepthStencilDescriptor" ) );
 				var depthTest = Field( state, RenderStateBits.DepthTest, 1 ) != 0;
 				ObjC.Send( descriptor, Sel.setDepthCompareFunction_, depthTest ? (nint)Field( state, RenderStateBits.DepthCompare, 3 ) : MTLCompareFunction.Always );
-				// Depth writes are always off while the test is, as in Vulkan
-				ObjC.Send( descriptor, Sel.setDepthWriteEnabled_, depthTest ? Field( state, RenderStateBits.DepthWrite, 1 ) : 0 );
+				// With the test off the write stays as asked: the engine's passes (depth resolve) write depth without testing, as in D3D
+				ObjC.Send( descriptor, Sel.setDepthWriteEnabled_, Field( state, RenderStateBits.DepthWrite, 1 ) );
 
 				if ( Field( state, RenderStateBits.StencilTest, 1 ) != 0 )
 				{

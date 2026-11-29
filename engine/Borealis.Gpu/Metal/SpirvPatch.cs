@@ -9,7 +9,7 @@ namespace Borealis.Gpu.Metal;
 internal static class SpirvPatch
 {
 	const uint OpTypeFirst = 19, OpTypeInt = 21, OpTypeArray = 28, OpTypeRuntimeArray = 29, OpTypePointer = 32, OpTypeLast = 39;
-	const uint OpConstant = 43, OpVariable = 59, OpDecorate = 71;
+	const uint OpName = 5, OpMemberName = 6, OpConstant = 43, OpVariable = 59, OpDecorate = 71;
 	const uint DecorationBinding = 33, DecorationDescriptorSet = 34, DecorationSpecId = 1, MaxSpecId = 65535;
 
 	static readonly Dictionary<uint, uint> counts = BuildCounts();
@@ -160,6 +160,45 @@ internal static class SpirvPatch
 
 		output[3] = bound;
 		return output.ToArray();
+	}
+
+	static readonly string[] MslKeywords = ["fragment", "vertex", "kernel"];
+
+	/// <summary>
+	/// Renames every <c>OpName</c> and <c>OpMemberName</c> that is an MSL qualifier SPIRV-Cross doesn't escape (a local called
+	/// <c>fragment</c> doesn't compile) by turning its last letter into an underscore, in place: the word count is unchanged.
+	/// </summary>
+	/// <param name="words">Module words, as <see cref="Rewrite"/> returns them.</param>
+	public static void RenameMslKeywords( uint[] words )
+	{
+		var at = 5;
+		while ( at < words.Length )
+		{
+			var op = words[at] & 0xFFFF;
+			var count = (int)( words[at] >> 16 );
+			if ( count < 1 || at + count > words.Length ) return;
+
+			// Debug names come before every type, so none follow the first OpTypeFirst..OpTypeLast
+			if ( op >= OpTypeFirst && op <= OpTypeLast ) return;
+
+			if ( op == OpName || op == OpMemberName )
+			{
+				var start = at + ( op == OpName ? 2 : 3 );
+				var bytes = MemoryMarshal.AsBytes( words.AsSpan( start, count - ( start - at ) ) );
+				var length = bytes.IndexOf( (byte)0 );
+				if ( length < 0 ) length = bytes.Length;
+
+				foreach ( var keyword in MslKeywords )
+				{
+					if ( length != keyword.Length ) continue;
+					var match = true;
+					for ( var i = 0; i < length && match; i++ ) match = bytes[i] == keyword[i];
+					if ( match ) bytes[length - 1] = (byte)'_';
+				}
+			}
+
+			at += count;
+		}
 	}
 
 	/// <summary>

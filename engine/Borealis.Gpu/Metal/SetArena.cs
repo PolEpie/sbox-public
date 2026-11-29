@@ -1,7 +1,7 @@
 namespace Borealis.Gpu.Metal;
 
 /// <summary>
-/// Where a descriptor set's argument buffer lives: <see cref="IdCount"/> 8-byte words at <see cref="Offset"/> in a
+/// Where a descriptor set lives: <see cref="IdCount"/> 8-byte words (<see cref="LayoutRecord.Words"/> of them) at <see cref="Offset"/> in a
 /// shared-storage buffer.
 /// </summary>
 internal readonly record struct SetSlice( nint Buffer, nint Mapped, long Offset, int IdCount )

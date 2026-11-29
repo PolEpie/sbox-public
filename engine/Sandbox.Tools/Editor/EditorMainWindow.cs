@@ -560,7 +560,8 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 
 	public void UpdateEditorTitle( string title )
 	{
-		Title = $"{title} - s&box editor{(Global.IsApiConnected ? "" : " - offline")}";
+		var api = Graphics.NativeGpuApiName;
+		Title = $"{title} - s&box editor{(api is null ? "" : $" ({api})")}{(Global.IsApiConnected ? "" : " - offline")}";
 	}
 
 	void BuildRecentScenes()

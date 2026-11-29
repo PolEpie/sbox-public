@@ -560,11 +560,12 @@ namespace Borealis.Gpu
 				_ => (nint)MTLLoadAction.DontCare,
 			};
 
-		// Suspending keeps what the pass drew for the next list; a read-only depth attachment doesn't write back
+		// Suspending keeps what the pass drew for the next list. A read-only depth attachment is stored too: DontCare would leave
+		// the depth it tested against undefined for whoever samples it next
 		nint StoreAction( bool store, bool resolve, bool readOnly )
 		{
 			if ( resolve ) return (nint)(passSuspend ? MTLStoreAction.StoreAndMultisampleResolve : MTLStoreAction.MultisampleResolve);
-			if ( readOnly ) return (nint)MTLStoreAction.DontCare;
+			if ( readOnly ) return (nint)MTLStoreAction.Store;
 			return passSuspend || store ? (nint)MTLStoreAction.Store : (nint)MTLStoreAction.DontCare;
 		}
 
