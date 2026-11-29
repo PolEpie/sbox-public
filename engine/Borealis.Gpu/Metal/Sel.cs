@@ -17,6 +17,7 @@ internal static class Sel
 	public static readonly nint commandBuffer = ObjC.Selector( "commandBuffer" );
 	public static readonly nint commandBufferWithUnretainedReferences = ObjC.Selector( "commandBufferWithUnretainedReferences" );
 	public static readonly nint commit = ObjC.Selector( "commit" );
+	public static readonly nint presentDrawable_ = ObjC.Selector( "presentDrawable:" );
 	public static readonly nint computeCommandEncoder = ObjC.Selector( "computeCommandEncoder" );
 	public static readonly nint contents = ObjC.Selector( "contents" );
 	public static readonly nint copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options_ = ObjC.Selector( "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:" );
@@ -57,7 +58,6 @@ internal static class Sel
 	public static readonly nint operatingSystemVersion = ObjC.Selector( "operatingSystemVersion" );
 	public static readonly nint pixelFormat = ObjC.Selector( "pixelFormat" );
 	public static readonly nint popDebugGroup = ObjC.Selector( "popDebugGroup" );
-	public static readonly nint present = ObjC.Selector( "present" );
 	public static readonly nint processInfo = ObjC.Selector( "processInfo" );
 	public static readonly nint pushDebugGroup_ = ObjC.Selector( "pushDebugGroup:" );
 	public static readonly nint recommendedMaxWorkingSetSize = ObjC.Selector( "recommendedMaxWorkingSetSize" );
@@ -166,7 +166,6 @@ internal static class Sel
 	public static readonly nint waitForFence_ = ObjC.Selector( "waitForFence:" );
 	public static readonly nint waitForFence_beforeStages_ = ObjC.Selector( "waitForFence:beforeStages:" );
 	public static readonly nint waitUntilCompleted = ObjC.Selector( "waitUntilCompleted" );
-	public static readonly nint waitUntilScheduled = ObjC.Selector( "waitUntilScheduled" );
 	public static readonly nint waitUntilSignaledValue_timeoutMS_ = ObjC.Selector( "waitUntilSignaledValue:timeoutMS:" );
 	public static readonly nint width = ObjC.Selector( "width" );
 }

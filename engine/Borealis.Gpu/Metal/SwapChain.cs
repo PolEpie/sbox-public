@@ -38,7 +38,6 @@ public sealed unsafe class SwapChain : IDisposable
 	SwapChainInfo info;
 	nint layer;
 	nint drawable;
-	nint lastBuffer;
 	bool disposed;
 
 	// The drawables' textures the layer recycles, as texture handles: made once per texture
@@ -208,30 +207,26 @@ public sealed unsafe class SwapChain : IDisposable
 			device.Submit( list, default, this );
 		}
 
-		// What the image's drawing was submitted in has to reach the GPU, and be scheduled, before the drawable is presented
+		// The present goes in a command buffer of its own after the image's: the queue runs them in order, so the drawable is
+		// presented once its drawing is scheduled, and the CPU doesn't wait for that (waitUntilScheduled cost ~0.5 ms a frame)
 		device.Flush();
-		if ( lastBuffer != 0 && !device.IsLost ) ObjC.Send( lastBuffer, Sel.waitUntilScheduled );
 		device.RememberEvent( "presenting", 0 );
-		if ( drawable != 0 && !device.IsLost ) ObjC.Send( drawable, Sel.present );
+		if ( drawable != 0 && !device.IsLost )
+		{
+			using var pool = new AutoreleasePool();
+			var buffer = ObjC.Send( device.CommandQueue, Sel.commandBuffer ); // retains the drawable until it's presented
+			ObjC.Send( buffer, Sel.presentDrawable_, drawable );
+			ObjC.Send( buffer, Sel.commit );
+		}
 
-		ObjC.Release( ref lastBuffer );
 		ReleaseDrawable();
 		Current = default;
 	}
 
-	/// <summary>The device submitted a list for the current image: <paramref name="buffer"/> is its command buffer.</summary>
-	internal void NoteSubmitted( SyncPoint point, nint buffer )
-	{
-		SubmitsForImage++;
-		ObjC.Release( lastBuffer );
-		lastBuffer = ObjC.Retain( buffer );
-	}
+	/// <summary>The device submitted a list for the current image.</summary>
+	internal void NoteSubmitted() => SubmitsForImage++;
 
-	void ReleaseDrawable()
-	{
-		ObjC.Release( ref drawable );
-		ObjC.Release( ref lastBuffer );
-	}
+	void ReleaseDrawable() => ObjC.Release( ref drawable );
 
 	void DropHandles()
 	{

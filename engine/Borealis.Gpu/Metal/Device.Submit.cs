@@ -510,7 +510,7 @@ namespace Borealis.Gpu
 					Interlocked.Increment( ref submissions );
 					Volatile.Write( ref queue.Flushed, value );
 					var point = new SyncPoint( list.Queue, value );
-					if ( swapChain is not null ) swapChain.NoteSubmitted( point, buffer );
+					swapChain?.NoteSubmitted();
 
 					ApplyLayouts( list );
 					return list.Submitted = point;
