@@ -4,18 +4,18 @@ namespace Borealis.Gpu;
 
 public sealed unsafe partial class CommandList
 {
-	// Argument buffers bind at their set number (0 to 5), push constants at 6, dynamic offsets at 7 (MetalAbi).
-	// Per-set state is shared by both bind points; dirty bits are per bind point: bits 0 to 5 are the sets, bit 6 the dynamic
-	// offsets, bit 7 the push constants. A new encoder marks everything dirty, so state is re-applied before each draw or dispatch.
+	// Argument buffers bind at their set number (0 to 5), push constants at 6, dynamic offsets at 7 (MetalAbi), all through the
+	// list's argument table. Per-set state is shared by both bind points; dirty bits are per bind point: bits 0 to 5 are the sets,
+	// bit 6 the dynamic offsets, bit 7 the push constants. A new encoder marks everything dirty, so state is re-applied before each
+	// draw or dispatch.
 	const int MaxDynamicOffsets = 16;
 	const int DirtyDynamic = 1 << 6, DirtyPush = 1 << 7, DirtyAll = 0xFF;
 
 	readonly int[] dirty = new int[2];
 	int lastBindPoint = -1;
 
-	// Caller sets 0 to 3: the argument buffer each binds and where in it, and its dynamic offsets
-	readonly nint[] setBuffer = new nint[4];
-	readonly long[] setPosition = new long[4];
+	// Caller sets 0 to 3: where the argument buffer each binds is on the GPU, and its dynamic offsets
+	readonly ulong[] setAddress = new ulong[4];
 	readonly int[] dynamicCounts = new int[4];
 	readonly uint[] dynamicOffsets = new uint[4 * MaxDynamicOffsets];
 
@@ -36,14 +36,13 @@ public sealed unsafe partial class CommandList
 	/// <summary>The view set the draws that follow bind (<see cref="SetViewSet"/>); the device's default until one is set.</summary>
 	internal ulong BoundViewSet => viewSet == device.DefaultViewSet ? 0 : viewSet.Index | ((ulong)viewSet.Generation << 32);
 
-	readonly record struct WrittenSet( nint Buffer, long Offset, BindingLayoutHandle Layout, Binding[] Bindings );
+	readonly record struct WrittenSet( ulong Address, BindingLayoutHandle Layout, Binding[] Bindings );
 
 	void ResetBindings()
 	{
 		lastBindPoint = -1;
 		dirty[0] = dirty[1] = 0;
-		Array.Clear( setBuffer );
-		Array.Clear( setPosition );
+		Array.Clear( setAddress );
 		Array.Clear( dynamicCounts );
 		viewSet = device.DefaultViewSet;
 		written.Clear();
@@ -79,7 +78,7 @@ public sealed unsafe partial class CommandList
 			var earlier = written[at];
 			if ( earlier.Layout == layout && Same( earlier.Bindings, bindings ) )
 			{
-				Bind( set, earlier.Buffer, earlier.Offset, default );
+				Bind( set, earlier.Address, default );
 				return;
 			}
 		}
@@ -87,20 +86,19 @@ public sealed unsafe partial class CommandList
 		var allocation = AllocateUpload( record.Words * 8, 16 );
 		var data = allocation.Data;
 		data.Clear();
-		var buffer = device.Get( allocation.Buffer ).Buffer;
 		fixed ( byte* words = data )
 		{
-			device.WriteDescriptors( (ulong*)words, (ulong)ObjC.Send( buffer, Sel.gpuAddress ) + (ulong)allocation.Offset, record, bindings );
+			device.WriteDescriptors( (ulong*)words, allocation.Address, record, bindings );
 		}
 
 		TransientSetsWritten++;
 		if ( device.ReusesTransientSets )
 		{
 			writtenByContent[hash] = written.Count;
-			written.Add( new WrittenSet( buffer, allocation.Offset, layout, bindings.ToArray() ) );
+			written.Add( new WrittenSet( allocation.Address, layout, bindings.ToArray() ) );
 		}
 
-		Bind( set, buffer, allocation.Offset, default );
+		Bind( set, allocation.Address, default );
 	}
 
 	/// <summary>
@@ -114,7 +112,7 @@ public sealed unsafe partial class CommandList
 		Recording();
 
 		var slice = device.Get( bindingSet ).Slice;
-		Bind( set, slice.Buffer, slice.Offset, dynamicOffsets );
+		Bind( set, slice.Address, dynamicOffsets );
 	}
 
 	/// <summary>Bind the view set (<see cref="Device.ViewSetLayout"/>) the draws and dispatches that follow read.</summary>
@@ -153,50 +151,47 @@ public sealed unsafe partial class CommandList
 		if ( mask == 0 ) return;
 
 		dirty[bindPoint] = 0;
-		var graphics = bindPoint == Device.BindPointGraphics;
 		for ( var set = 0; set < 4; set++ )
 		{
-			if ( (mask & 1 << set) != 0 && setBuffer[set] != 0 )
+			if ( (mask & 1 << set) != 0 && setAddress[set] != 0 )
 			{
-				BindArgument( graphics, set, setBuffer[set], setPosition[set] );
+				BindAddress( set, setAddress[set] );
 				setBinds++;
 			}
 		}
 
 		if ( (mask & 1 << ShaderAbi.BindlessSet) != 0 )
 		{
-			BindArgument( graphics, ShaderAbi.BindlessSet, device.Bindless.Buffer, 0 );
+			BindAddress( ShaderAbi.BindlessSet, device.Bindless.TableAddress );
 			setBinds++;
 		}
 
 		if ( (mask & 1 << ShaderAbi.ViewSet) != 0 )
 		{
-			var slice = device.Get( viewSet ).Slice;
-			BindArgument( graphics, ShaderAbi.ViewSet, slice.Buffer, slice.Offset );
+			BindAddress( ShaderAbi.ViewSet, device.Get( viewSet ).Slice.Address );
 			setBinds++;
 		}
 
-		if ( (mask & DirtyDynamic) != 0 ) ApplyDynamicOffsets( graphics );
-		if ( (mask & DirtyPush) != 0 ) fixed ( byte* push = pushConstants ) BindBytes( graphics, MetalAbi.PushConstantsIndex, (nint)push, pushConstants.Length );
+		if ( (mask & DirtyDynamic) != 0 ) ApplyDynamicOffsets();
+		if ( (mask & DirtyPush) != 0 ) fixed ( byte* push = pushConstants ) BindBytes( MetalAbi.PushConstantsIndex, (nint)push, pushConstants.Length );
 	}
 
 	// The offsets of caller sets 0 to 3, each set's at its own range (MslBindingMap.MaxDynamicPerSet): a pipeline reads only its own sets'
-	void ApplyDynamicOffsets( bool graphics )
+	void ApplyDynamicOffsets()
 	{
 		var any = false;
 		for ( var set = 0; set < 4; set++ ) any |= dynamicCounts[set] > 0;
 		if ( !any ) return;
-		fixed ( uint* offsets = dynamicOffsets ) BindBytes( graphics, MetalAbi.DynamicOffsetsIndex, (nint)offsets, dynamicOffsets.Length * sizeof( uint ) );
+		fixed ( uint* offsets = dynamicOffsets ) BindBytes( MetalAbi.DynamicOffsetsIndex, (nint)offsets, dynamicOffsets.Length * sizeof( uint ) );
 	}
 
-	void Bind( int set, nint buffer, long position, ReadOnlySpan<uint> offsets )
+	void Bind( int set, ulong address, ReadOnlySpan<uint> offsets )
 	{
-		var changed = setBuffer[set] != buffer || setPosition[set] != position || dynamicCounts[set] != offsets.Length
+		var changed = setAddress[set] != address || dynamicCounts[set] != offsets.Length
 			|| !offsets.SequenceEqual( dynamicOffsets.AsSpan( set * MaxDynamicOffsets, offsets.Length ) );
 		if ( !changed ) return;
 
-		setBuffer[set] = buffer;
-		setPosition[set] = position;
+		setAddress[set] = address;
 		dynamicCounts[set] = offsets.Length;
 		offsets.CopyTo( dynamicOffsets.AsSpan( set * MaxDynamicOffsets ) );
 
@@ -204,30 +199,18 @@ public sealed unsafe partial class CommandList
 		dirty[1] |= 1 << set | DirtyDynamic;
 	}
 
-	void BindArgument( bool graphics, int index, nint buffer, long position )
-	{
-		if ( graphics )
-		{
-			ObjC.Send( encoder, Sel.setVertexBuffer_offset_atIndex_, buffer, (nint)position, index );
-			ObjC.Send( encoder, Sel.setFragmentBuffer_offset_atIndex_, buffer, (nint)position, index );
-		}
-		else
-		{
-			ObjC.Send( encoder, Sel.setBuffer_offset_atIndex_, buffer, (nint)position, index );
-		}
-	}
+	/// <summary>Point a buffer index of the argument table at memory on the GPU.</summary>
+	void BindAddress( int index, ulong address ) => ObjC.SendFast( argumentTable, Sel.setAddress_atIndex_, (nint)address, index );
 
-	void BindBytes( bool graphics, int index, nint bytes, int length )
+	/// <summary>
+	/// Bind bytes at a buffer index: Metal 4 has no <c>setBytes</c>, so they're copied into upload memory the list lends and the
+	/// index points there. Applied before each draw that needs them, so what the shader reads is what was set then.
+	/// </summary>
+	void BindBytes( int index, nint bytes, int length )
 	{
-		if ( graphics )
-		{
-			ObjC.Send( encoder, Sel.setVertexBytes_length_atIndex_, bytes, length, index );
-			ObjC.Send( encoder, Sel.setFragmentBytes_length_atIndex_, bytes, length, index );
-		}
-		else
-		{
-			ObjC.Send( encoder, Sel.setBytes_length_atIndex_, bytes, length, index );
-		}
+		var allocation = AllocateUpload( length, 16 );
+		new ReadOnlySpan<byte>( (void*)bytes, length ).CopyTo( allocation.Data );
+		BindAddress( index, allocation.Address );
 	}
 
 	static int ContentHash( BindingLayoutHandle layout, ReadOnlySpan<Binding> bindings )

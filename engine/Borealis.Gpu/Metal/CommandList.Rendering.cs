@@ -13,7 +13,7 @@ namespace Borealis.Gpu
 		/// <summary>Selectors the rendering encoders need that <see cref="Sel"/> doesn't name, plus the pass descriptor class.</summary>
 		static class RenderSel
 		{
-			public static readonly nint RenderPassDescriptor = ObjC.Class( "MTLRenderPassDescriptor" );
+			public static readonly nint RenderPassDescriptor = ObjC.Class( "MTL4RenderPassDescriptor" );
 
 			public static readonly nint setRenderTargetWidth_ = ObjC.Selector( "setRenderTargetWidth:" );
 			public static readonly nint setRenderTargetHeight_ = ObjC.Selector( "setRenderTargetHeight:" );
@@ -29,14 +29,14 @@ namespace Borealis.Gpu
 			public static readonly nint setScissorRect_ = ObjC.Selector( "setScissorRect:" );
 			public static readonly nint setComputePipelineState_ = ObjC.Selector( "setComputePipelineState:" );
 			public static readonly nint drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance_ = ObjC.Selector( "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:" );
-			public static readonly nint drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance_ =
-				ObjC.Selector( "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:" );
-			public static readonly nint drawPrimitives_indirectBuffer_indirectBufferOffset_ = ObjC.Selector( "drawPrimitives:indirectBuffer:indirectBufferOffset:" );
-			public static readonly nint drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset_ =
-				ObjC.Selector( "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:" );
+			public static readonly nint drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferLength_instanceCount_baseVertex_baseInstance_ =
+				ObjC.Selector( "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:" );
+			public static readonly nint drawPrimitives_indirectBuffer_ = ObjC.Selector( "drawPrimitives:indirectBuffer:" );
+			public static readonly nint drawIndexedPrimitives_indexType_indexBuffer_indexBufferLength_indirectBuffer_ =
+				ObjC.Selector( "drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:" );
 			public static readonly nint dispatchThreadgroups_threadsPerThreadgroup_ = ObjC.Selector( "dispatchThreadgroups:threadsPerThreadgroup:" );
-			public static readonly nint dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup_ =
-				ObjC.Selector( "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:" );
+			public static readonly nint dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup_ =
+				ObjC.Selector( "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:" );
 		}
 
 		// Rendering scope: the pass as the scope began it, and whether its encoder has been made
@@ -60,12 +60,11 @@ namespace Borealis.Gpu
 		MTLSize curThreads;
 		bool pipelineDirty, fixedDirty, biasDirty, viewportDirty, scissorDirty, stencilDirty, computeDirty;
 
-		// Vertex and index buffers: slot s binds at MetalAbi.VertexBufferBase - s
-		readonly nint[] vertexBuffers = new nint[8];
-		readonly long[] vertexOffsets = new long[8];
+		// Vertex and index buffers, as where they are on the GPU: slot s binds at MetalAbi.VertexBufferBase - s
+		readonly ulong[] vertexAddress = new ulong[8];
 		int vertexDirty;
-		nint indexBuffer;
-		long indexOffset;
+		ulong indexAddress;
+		long indexLength;
 		IndexFormat indexFormat;
 
 		bool skippingDraws;
@@ -210,8 +209,7 @@ namespace Borealis.Gpu
 		{
 			Recording();
 			if ( (uint)slot >= 8 ) throw new ArgumentOutOfRangeException( nameof( slot ), "Metal vertex slots are 0 to 7" );
-			vertexBuffers[slot] = device.Get( buffer ).Buffer;
-			vertexOffsets[slot] = offset;
+			vertexAddress[slot] = device.Get( buffer ).GpuAddress + (ulong)offset;
 			vertexDirty |= 1 << slot;
 		}
 
@@ -219,9 +217,10 @@ namespace Borealis.Gpu
 		public void SetIndexBuffer( BufferHandle buffer, IndexFormat format, long offset = 0 )
 		{
 			Recording();
-			indexBuffer = device.Get( buffer ).Buffer;
+			ref var record = ref device.Get( buffer );
+			indexAddress = record.GpuAddress + (ulong)offset;
+			indexLength = record.Size - offset;
 			indexFormat = format;
-			indexOffset = offset;
 		}
 
 		/// <summary>Draw non-indexed vertices.</summary>
@@ -237,10 +236,10 @@ namespace Borealis.Gpu
 		{
 			var encoder = BeginDraw();
 			if ( encoder == 0 || indexCount <= 0 || instanceCount <= 0 ) return;
-			if ( indexBuffer == 0 ) throw new InvalidOperationException( "Indexed draws need an index buffer: call SetIndexBuffer first" );
-			var offset = indexOffset + (long)firstIndex * IndexStride();
-			ObjC.SendFast( encoder, RenderSel.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance_,
-				curPrimitive, indexCount, MtlFormats.Index( indexFormat ), indexBuffer, (nint)offset, instanceCount, vertexOffset, firstInstance );
+			if ( indexAddress == 0 ) throw new InvalidOperationException( "Indexed draws need an index buffer: call SetIndexBuffer first" );
+			var skipped = (long)firstIndex * IndexStride();
+			ObjC.SendFast( encoder, RenderSel.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferLength_instanceCount_baseVertex_baseInstance_,
+				curPrimitive, indexCount, MtlFormats.Index( indexFormat ), (nint)(indexAddress + (ulong)skipped), (nint)(indexLength - skipped), instanceCount, vertexOffset, firstInstance );
 		}
 
 		/// <summary>Draw non-indexed vertices with arguments from a buffer: <paramref name="count"/> draws, <paramref name="stride"/> bytes apart.</summary>
@@ -248,10 +247,10 @@ namespace Borealis.Gpu
 		{
 			var encoder = BeginDraw();
 			if ( encoder == 0 ) return;
-			var buffer = device.Get( arguments ).Buffer;
+			var address = device.Get( arguments ).GpuAddress + (ulong)offset;
 			for ( int i = 0; i < count; i++ )
 			{
-				ObjC.SendFast( encoder, RenderSel.drawPrimitives_indirectBuffer_indirectBufferOffset_, curPrimitive, buffer, (nint)(offset + (long)i * stride) );
+				ObjC.SendFast( encoder, RenderSel.drawPrimitives_indirectBuffer_, curPrimitive, (nint)(address + (ulong)((long)i * stride)) );
 			}
 		}
 
@@ -260,12 +259,12 @@ namespace Borealis.Gpu
 		{
 			var encoder = BeginDraw();
 			if ( encoder == 0 ) return;
-			if ( indexBuffer == 0 ) throw new InvalidOperationException( "Indexed draws need an index buffer: call SetIndexBuffer first" );
-			var buffer = device.Get( arguments ).Buffer;
+			if ( indexAddress == 0 ) throw new InvalidOperationException( "Indexed draws need an index buffer: call SetIndexBuffer first" );
+			var address = device.Get( arguments ).GpuAddress + (ulong)offset;
 			for ( int i = 0; i < count; i++ )
 			{
-				ObjC.SendFast( encoder, RenderSel.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset_,
-					curPrimitive, MtlFormats.Index( indexFormat ), indexBuffer, (nint)indexOffset, buffer, (nint)(offset + (long)i * stride) );
+				ObjC.SendFast( encoder, RenderSel.drawIndexedPrimitives_indexType_indexBuffer_indexBufferLength_indirectBuffer_,
+					curPrimitive, MtlFormats.Index( indexFormat ), (nint)indexAddress, (nint)indexLength, (nint)(address + (ulong)((long)i * stride)) );
 			}
 		}
 
@@ -297,8 +296,8 @@ namespace Borealis.Gpu
 			Recording();
 			OutsideRendering();
 			var encoder = PrepareCompute();
-			var buffer = device.Get( arguments ).Buffer;
-			ObjC.SendFast( encoder, RenderSel.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup_, buffer, (nint)offset, curThreads );
+			var address = device.Get( arguments ).GpuAddress + (ulong)offset;
+			ObjC.SendFast( encoder, RenderSel.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup_, (nint)address, curThreads );
 		}
 
 		/// <summary>Clear a rectangle of the depth attachment to 0 by drawing a triangle that writes depth only.</summary>
@@ -320,12 +319,15 @@ namespace Borealis.Gpu
 			ObjC.SendFast( encoder, Sel.setViewport_, new MTLViewport { OriginX = 0, OriginY = 0, Width = RenderSize.Width, Height = RenderSize.Height, ZNear = 0, ZFar = 1 } );
 
 			float zero = 0;
-			BindBytes( true, 0, (nint)(&zero), sizeof( float ) );
+			BindBytes( 0, (nint)(&zero), sizeof( float ) );
 			ObjC.SendFast( encoder, Sel.drawPrimitives_vertexStart_vertexCount_, MTLPrimitiveType.Triangle, 0, 3 );
 
-			// The pipeline, state and slot 0 the caller set are replaced: they're re-applied before the next draw
+			// The pipeline, state and slot 0 the caller set are replaced: they're re-applied before the next draw, and set 0, which
+			// buffer 0 held, is bound again
 			pipelineDirty = fixedDirty = biasDirty = viewportDirty = scissorDirty = stencilDirty = true;
 			vertexDirty = 0xFF;
+			dirty[0] |= 1;
+			dirty[1] |= 1;
 		}
 
 		/// <summary>Count samples passing the depth and stencil tests into a query's result, between this and <see cref="EndQuery(OcclusionQueries, int)"/>.</summary>
@@ -371,10 +373,9 @@ namespace Borealis.Gpu
 			curWireframe = curClamp = false;
 			renderStateSet = false;
 			renderState = 0;
-			indexBuffer = 0;
-			indexOffset = 0;
-			Array.Clear( vertexBuffers );
-			Array.Clear( vertexOffsets );
+			indexAddress = 0;
+			indexLength = 0;
+			Array.Clear( vertexAddress );
 			RenderSize = (0, 0);
 			ForgetRenderingState();
 		}
@@ -618,10 +619,7 @@ namespace Borealis.Gpu
 			for ( int slot = 0; slot < 8; slot++ )
 			{
 				if ( (vertexDirty & (1 << slot)) == 0 ) continue;
-				if ( vertexBuffers[slot] != 0 )
-				{
-					ObjC.SendFast( encoder, Sel.setVertexBuffer_offset_atIndex_, vertexBuffers[slot], (nint)vertexOffsets[slot], MetalAbi.VertexBufferBase - slot );
-				}
+				if ( vertexAddress[slot] != 0 ) BindAddress( MetalAbi.VertexBufferBase - slot, vertexAddress[slot] );
 			}
 			vertexDirty = 0;
 		}

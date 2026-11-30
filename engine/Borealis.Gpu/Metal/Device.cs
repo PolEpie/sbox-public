@@ -17,17 +17,16 @@ public sealed unsafe partial class Device : IDisposable
 	/// <summary>The <c>MTLDevice</c>.</summary>
 	internal readonly nint Mtl;
 
-	/// <summary>The one <c>MTLCommandQueue</c>, for every <see cref="QueueType"/>.</summary>
+	/// <summary>The one <c>MTL4CommandQueue</c>, for every <see cref="QueueType"/>.</summary>
 	internal readonly nint CommandQueue;
 
 	/// <summary>The <c>MTLSharedEvent</c> whose value is the queue's timeline (<see cref="SyncPoint.Value"/>).</summary>
 	internal readonly nint Timeline;
 
-	/// <summary>
-	/// The <c>MTLFence</c> chaining every encoder after the one before it, across command buffers: the resources are untracked
-	/// (Metal can't see through argument buffers what a draw reads), so the order encoders ran in is ours to keep.
-	/// </summary>
-	internal readonly nint Fence;
+	/// <summary>The block every commit's options hold as their feedback handler: it reports a command buffer that ended in error.</summary>
+	internal readonly nint FeedbackBlock;
+
+	readonly long feedbackId;
 
 	readonly Action<DeviceMessage> message;
 	// MTLMathMode the shaders compile with
@@ -79,7 +78,7 @@ public sealed unsafe partial class Device : IDisposable
 		using var pool = new AutoreleasePool();
 
 		var version = ObjC.SendVersion( ObjC.Send( ObjC.Class( "NSProcessInfo" ), Sel.processInfo ), Sel.operatingSystemVersion );
-		if ( version.Major < 15 ) throw new GpuException( "Metal needs macOS 15 or later" );
+		if ( version.Major < 26 ) throw new GpuException( "Metal 4 needs macOS 26 or later" );
 		if ( !SpirvCross.IsAvailable ) throw new GpuException( "SPIRV-Cross (libspirv-cross-c-shared.dylib) wasn't found; the Metal device needs it to translate shaders" );
 
 		message = options.Message;
@@ -99,11 +98,12 @@ public sealed unsafe partial class Device : IDisposable
 
 		try
 		{
-			CommandQueue = ObjC.Send( Mtl, Sel.newCommandQueue );
+			if ( (ObjC.Send( Mtl, Sel.supportsFamily_, MTLGPUFamily.Metal4 ) & 0xFF) == 0 ) throw new GpuException( $"{ObjC.String( ObjC.Send( Mtl, Sel.name ) )} doesn't support Metal 4" );
+			CommandQueue = ObjC.Send( Mtl, Sel.newMTL4CommandQueue );
 			Timeline = ObjC.Send( Mtl, Sel.newSharedEvent );
-			Fence = ObjC.Send( Mtl, Sel.newFence );
-			if ( CommandQueue == 0 || Timeline == 0 || Fence == 0 ) throw new GpuException( "Metal didn't make a command queue" );
+			if ( CommandQueue == 0 || Timeline == 0 ) throw new GpuException( "Metal didn't make a command queue" );
 			SetLabel( CommandQueue, "Borealis.Gpu" );
+			FeedbackBlock = CommitFeedback.MakeBlock( this, out feedbackId );
 
 			var workingSet = (ulong)ObjC.Send( Mtl, Sel.recommendedMaxWorkingSetSize );
 			Adapter = new AdapterInfo
@@ -112,7 +112,7 @@ public sealed unsafe partial class Device : IDisposable
 				VendorId = 0x106B,
 				DeviceId = 0,
 				Integrated = true,
-				ApiVersion = "Metal",
+				ApiVersion = "Metal 4",
 				DriverVersion = $"macOS {version.Major}.{version.Minor}.{version.Patch}",
 				DeviceLocalBytes = workingSet,
 			};
@@ -139,6 +139,7 @@ public sealed unsafe partial class Device : IDisposable
 				ColorSampleCounts = sampleCounts,
 				UniformAlignment = 16,
 				MaxDynamicUniformBuffers = 16,
+				MaxComputeGroups = (65535, 65535),
 				StorageAlignment = 16,
 				BindlessTextures = 65536,
 				BindlessSamplers = 2048,
@@ -160,7 +161,6 @@ public sealed unsafe partial class Device : IDisposable
 
 			translator = new Metal.MslTranslator( options.PipelineCacheFolder );
 			graphicsQueue = computeQueue = new DeviceQueue( this );
-			PrimeFence();
 
 			Bindless = new BindlessTable( this );
 			CreateFrames();
@@ -172,17 +172,6 @@ public sealed unsafe partial class Device : IDisposable
 			Release();
 			throw;
 		}
-	}
-
-	// An encoder's wait on the fence needs an update to wait for: one blit encoder that only updates it
-	void PrimeFence()
-	{
-		var buffer = ObjC.Send( CommandQueue, Sel.commandBuffer );
-		var blit = ObjC.Send( buffer, Sel.blitCommandEncoder );
-		ObjC.Send( blit, Sel.updateFence_, Fence );
-		ObjC.Send( blit, Sel.endEncoding );
-		ObjC.Send( buffer, Sel.commit );
-		ObjC.Send( buffer, Sel.waitUntilCompleted );
 	}
 
 	//
@@ -329,12 +318,10 @@ public sealed unsafe partial class Device : IDisposable
 	void Release()
 	{
 		DestroyCaches();
-		graphicsQueue?.Dispose();
 		ObjC.Release( ref residencySet );
-		var fence = Fence;
 		var timeline = Timeline;
 		var queue = CommandQueue;
-		ObjC.Release( fence );
+		CommitFeedback.Forget( feedbackId );
 		ObjC.Release( timeline );
 		ObjC.Release( queue );
 		lock ( labelStrings )

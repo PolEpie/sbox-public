@@ -7,10 +7,10 @@ using System.Threading;
 namespace Borealis.Gpu
 {
 	/// <summary>
-	/// The device's one queue: a <c>MTLCommandQueue</c> whose timeline is a <c>MTLSharedEvent</c>. Each submission takes the next
-	/// value; its command buffer signals it when the GPU finishes it.
+	/// The device's one queue: a <c>MTL4CommandQueue</c> whose timeline is a <c>MTLSharedEvent</c>. Each submission takes the next
+	/// value; the queue signals it once the GPU finishes the submission's command buffer.
 	/// </summary>
-	internal sealed unsafe class DeviceQueue : IDisposable
+	internal sealed unsafe class DeviceQueue
 	{
 		readonly Device device;
 
@@ -29,9 +29,6 @@ namespace Borealis.Gpu
 		ulong submitted;
 		ulong completed;
 
-		// Committed command buffers (retained) until the GPU is done with them: errors are read from them
-		readonly Queue<(ulong Value, nint Buffer)> inFlight = new();
-
 		public DeviceQueue( Device device ) => this.device = device;
 
 		/// <summary>The last value taken.</summary>
@@ -48,15 +45,6 @@ namespace Borealis.Gpu
 			}
 		}
 
-		/// <summary>
-		/// The last value whose command buffer Metal reports finished (<see cref="Reap"/>): what is destroyed after it can be
-		/// freed. The timeline's value is signalled a moment before the command buffer is, and Metal's validation holds a
-		/// resource a command buffer used until then.
-		/// </summary>
-		public ulong Reaped => Volatile.Read( ref reaped );
-
-		ulong reaped;
-
 		/// <summary>The last value the GPU was seen to reach.</summary>
 		public ulong CompletedSeen => Volatile.Read( ref completed );
 
@@ -69,11 +57,16 @@ namespace Borealis.Gpu
 		/// <summary>Give a value back after a submission that wasn't accepted (it was the last taken).</summary>
 		public void GiveBack( ulong value ) => Interlocked.CompareExchange( ref submitted, value - 1, value );
 
-		/// <summary>Wait until the GPU reaches <paramref name="value"/>; a device that stopped is taken as lost.</summary>
-		public void Wait( ulong value )
+		/// <summary>
+		/// Wait until the GPU reaches <paramref name="value"/>; a device that stopped is taken as lost. The <see cref="Stopwatch"/>
+		/// ticks it waited: 0 when the GPU was there already.
+		/// </summary>
+		public long Wait( ulong value )
 		{
-			if ( HasReached( value ) || device.IsLost ) return;
+			if ( HasReached( value ) || device.IsLost ) return 0;
+			var start = Stopwatch.GetTimestamp();
 			device.WaitForTimeline( this, value );
+			return Stopwatch.GetTimestamp() - start;
 		}
 
 		/// <summary>Wait up to <paramref name="milliseconds"/> for <paramref name="value"/>; true once it's reached.</summary>
@@ -81,62 +74,15 @@ namespace Borealis.Gpu
 		{
 			if ( HasReached( value ) ) return true;
 			var reached = ObjC.Send( device.Timeline, Sel.waitUntilSignaledValue_timeoutMS_, (nint)value, milliseconds ) != 0;
-			Reap();
 			return reached || HasReached( value );
 		}
 
-		/// <summary>Track a committed command buffer (taking the caller's reference) until it's done.</summary>
-		public void Track( ulong value, nint buffer )
-		{
-			lock ( inFlight ) inFlight.Enqueue( (value, buffer) );
-		}
-
-		/// <summary>Release the command buffers the GPU has finished, taking a device loss from one that ended in error.</summary>
-		public void Reap()
-		{
-			while ( true )
-			{
-				nint buffer;
-				lock ( inFlight )
-				{
-					if ( !inFlight.TryPeek( out var head ) ) return;
-					var status = ObjC.Send( head.Buffer, Sel.status );
-
-					// Its value was signalled, so the GPU is done with it: Metal marks it so a moment after
-					if ( status < MTLCommandBufferStatus.Completed && Completed >= head.Value )
-					{
-						ObjC.Send( head.Buffer, Sel.waitUntilCompleted );
-						status = ObjC.Send( head.Buffer, Sel.status );
-					}
-
-					if ( status < MTLCommandBufferStatus.Completed ) return;
-					inFlight.Dequeue();
-					buffer = head.Buffer;
-					Volatile.Write( ref reaped, head.Value );
-					if ( status == MTLCommandBufferStatus.Error )
-					{
-						using var pool = new AutoreleasePool();
-						device.MarkLost( $"A command buffer finished with an error: {ObjC.Describe( ObjC.Send( buffer, Sel.error ) )}", byDriver: true );
-					}
-				}
-
-				ObjC.Release( buffer );
-			}
-		}
-
-		/// <summary>The last committed command buffers' state, for the loss report.</summary>
+		/// <summary>How far the queue has got, for the loss report.</summary>
 		public string DescribeInFlight()
 		{
-			lock ( inFlight ) return $"{inFlight.Count} command buffers in flight (first {(inFlight.TryPeek( out var head ) ? head.Value.ToString() : "none")})";
-		}
-
-		/// <summary>Release what's still in flight.</summary>
-		public void Dispose()
-		{
-			lock ( inFlight )
-			{
-				while ( inFlight.TryDequeue( out var item ) ) ObjC.Release( item.Buffer );
-			}
+			var taken = Submitted;
+			var done = CompletedSeen;
+			return $"{(taken > done ? taken - done : 0)} submissions in flight (first {(taken > done ? done + 1 : 0)})";
 		}
 	}
 
@@ -148,6 +94,9 @@ namespace Borealis.Gpu
 		public BufferHandle Buffer;
 		public nint MtlBuffer;
 		public nint Mapped;
+
+		/// <summary>Where the page is on the GPU.</summary>
+		public ulong Address;
 		public long Size;
 		public long Used;
 
@@ -233,7 +182,6 @@ namespace Borealis.Gpu
 		public void BeginFrame()
 		{
 			SwitchFrame();
-			graphicsQueue.Reap();
 			CollectGarbage();
 			TrimSpares();
 			ApplySamplerSettings();
@@ -501,7 +449,7 @@ namespace Borealis.Gpu
 
 					// Lists waiting to go with this one go first, in order, each with the value it took
 					CommitPending( queue, counting: false );
-					var buffer = Commit( queue, list, value );
+					Commit( queue, list, value, swapChain );
 					accepted = true;
 
 					// A scope it leaves suspended ends in this submission: nothing after it can resume it
@@ -614,15 +562,17 @@ namespace Borealis.Gpu
 			Volatile.Write( ref queue.Flushed, IsLost ? queue.Submitted : last );
 		}
 
-		// Commit a list's command buffer: its value is signalled when the GPU is done with it
-		nint Commit( DeviceQueue queue, CommandList list, ulong value )
+		// Commit a list's command buffer: the queue signals its value once the GPU is done with it. The first work that draws into
+		// a swap chain's image waits for its drawable (the display may still be reading it)
+		void Commit( DeviceQueue queue, CommandList list, ulong value, SwapChain swapChain = null )
 		{
 			var buffer = list.TakeBuffer();
 			CommitResidency();
-			ObjC.Send( buffer, Sel.encodeSignalEvent_value_, Timeline, (nint)value );
-			ObjC.Send( buffer, Sel.commit );
-			queue.Track( value, buffer );
-			return buffer;
+			swapChain?.WaitForDrawable();
+			var options = CommitFeedback.NewOptions( FeedbackBlock );
+			ObjC.Send( CommandQueue, Sel.commit_count_options_, (nint)(&buffer), 1, options );
+			ObjC.Release( options );
+			ObjC.Send( CommandQueue, Sel.signalEvent_value_, Timeline, (nint)value );
 		}
 
 		// The last lists submitted, for what was in flight when the device is lost (DescribeRecentSubmissions)
@@ -743,15 +693,37 @@ namespace Borealis.Gpu
 		long submissions;
 
 		/// <summary>Wait on the CPU until the GPU reaches <paramref name="point"/>.</summary>
-		public void Wait( SyncPoint point )
+		public void Wait( SyncPoint point ) => WaitFor( point, QueueWaitReason.Caller );
+
+		// As Wait, counted as reason (QueueWaitTicksFor)
+		internal void WaitFor( SyncPoint point, QueueWaitReason reason )
 		{
 			var queue = graphicsQueue;
 			if ( point.Value > Volatile.Read( ref queue.Flushed ) ) Flush( queue );
-			queue.Wait( point.Value );
+			Waited( reason, queue.Wait( point.Value ) );
 		}
 
 		/// <summary>Whether the GPU has reached <paramref name="point"/>.</summary>
 		public bool IsComplete( SyncPoint point ) => graphicsQueue.HasReached( point.Value );
+
+		/// <summary>
+		/// Whether the GPU has finished frame <paramref name="frameNumber"/> (a <see cref="FrameNumber"/>): it has closed, and the
+		/// queue has reached where it had got when it closed. Never waits. For reading what a frame's lists copied to the CPU.
+		/// </summary>
+		public bool IsFrameComplete( ulong frameNumber )
+		{
+			lock ( frameSwitch )
+			{
+				var now = FrameNumber;
+				if ( frameNumber >= now ) return false;
+
+				// Its slot keeps where the queue had got until the frame that uses it next closes; one before that began only
+				// once the GPU had finished it
+				if ( now - frameNumber > (ulong)FramesInFlight ) return true;
+				var closed = frames[(int)(frameNumber % (ulong)FramesInFlight)];
+				return graphicsQueue.HasReached( closed.Graphics );
+			}
+		}
 
 		/// <summary>The last point sent to the GPU on a queue: lists waiting to go with the next submission aren't in it.</summary>
 		public SyncPoint LastFlushed( QueueType queue ) => new( queue, Volatile.Read( ref graphicsQueue.Flushed ) );
@@ -987,6 +959,53 @@ namespace Borealis.Gpu
 		}
 
 		/// <summary>
+		/// Copy <paramref name="mips"/> mips of a 2D texture, every layer, from <paramref name="sourceMip"/> on into another's
+		/// from <paramref name="destinationMip"/> on, on the GPU: a streamed texture's new image takes the mips its old one holds
+		/// rather than having them read and written again. The source is in <paramref name="layout"/> and is left in it; the
+		/// destination's mips go from undefined to <see cref="ImageLayout.ShaderRead"/>. Recorded with this thread's
+		/// <see cref="DeferUploads"/> scope when it has one, or submitted and waited for. Same format and layers, and the mips'
+		/// sizes must match. The bytes copied.
+		/// </summary>
+		public long CopyMips( TextureHandle source, ImageLayout layout, int sourceMip, TextureHandle destination, int destinationMip, int mips )
+		{
+			var from = InfoOf( source );
+			var to = InfoOf( destination );
+			if ( from.Dimension != TextureDimension.Texture2D || to.Dimension != TextureDimension.Texture2D || from.Format != to.Format || from.Layers != to.Layers || from.Samples > 1 ) throw new ArgumentException( $"{from.Name}'s mips can't be copied into {to.Name}: copies are between 2D textures of one format and layer count" );
+			ArgumentOutOfRangeException.ThrowIfNegative( sourceMip );
+			ArgumentOutOfRangeException.ThrowIfNegative( destinationMip );
+			ArgumentOutOfRangeException.ThrowIfGreaterThan( sourceMip + mips, from.Mips, nameof( mips ) );
+			ArgumentOutOfRangeException.ThrowIfGreaterThan( destinationMip + mips, to.Mips, nameof( mips ) );
+			if ( Math.Max( from.Width >> sourceMip, 1 ) != Math.Max( to.Width >> destinationMip, 1 ) || Math.Max( from.Height >> sourceMip, 1 ) != Math.Max( to.Height >> destinationMip, 1 ) ) throw new ArgumentException( $"{from.Name} mip {sourceMip} isn't the size of {to.Name} mip {destinationMip}" );
+			if ( mips <= 0 ) return 0;
+
+			var layers = Get( source ).ArrayLayers;
+			long bytes = 0;
+			var deferred = DeferredUploads();
+			var list = deferred ?? BeginCommandList( QueueType.Graphics, "CopyMips" );
+			try
+			{
+				list.Barrier( new TextureBarrier { Texture = source, OldLayout = layout, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, BaseMip = sourceMip, MipCount = mips, LayerCount = layers } );
+				list.Barrier( new TextureBarrier { Texture = destination, OldLayout = ImageLayout.Undefined, NewLayout = ImageLayout.CopyDestination, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.None, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferWrite, BaseMip = destinationMip, MipCount = mips, LayerCount = layers } );
+				for ( int mip = 0; mip < mips; mip++ )
+				{
+					for ( int layer = 0; layer < layers; layer++ ) list.CopyTextureSubresource( source, sourceMip + mip, layer, destination, destinationMip + mip, layer );
+					bytes += (long)from.Format.RowPitch( Math.Max( from.Width >> (sourceMip + mip), 1 ) ) * from.Format.Rows( Math.Max( from.Height >> (sourceMip + mip), 1 ) ) * layers;
+				}
+
+				list.Barrier( new TextureBarrier { Texture = source, OldLayout = ImageLayout.CopySource, NewLayout = layout, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, BaseMip = sourceMip, MipCount = mips, LayerCount = layers } );
+				list.Barrier( new TextureBarrier { Texture = destination, OldLayout = ImageLayout.CopyDestination, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, BaseMip = destinationMip, MipCount = mips, LayerCount = layers } );
+			}
+			catch
+			{
+				if ( deferred is null ) list.Discard();
+				throw;
+			}
+
+			if ( deferred is null ) SubmitAndRecycle( list );
+			return bytes;
+		}
+
+		/// <summary>
 		/// Point the bindless table's vertex cache (binding 49) or pipeline texture indices (binding 60) at a storage buffer.
 		/// Only while no submitted work reads them.
 		/// </summary>
@@ -1058,8 +1077,6 @@ namespace Borealis.Gpu
 			{
 				while ( pages.TryTake( out var page ) ) DestroyPage( page );
 			}
-
-			graphicsQueue?.Reap();
 		}
 	}
 }

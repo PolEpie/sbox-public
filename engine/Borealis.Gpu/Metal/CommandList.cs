@@ -18,15 +18,18 @@ public readonly ref struct UploadAllocation
 
 	/// <summary>The bytes to write.</summary>
 	public Span<byte> Data { get; init; }
+
+	/// <summary>Where it starts on the GPU.</summary>
+	internal ulong Address { get; init; }
 }
 
 /// <summary>
 /// Records GPU work for the device to submit (<see cref="Device.BeginCommandList"/>): rendering scopes, draws, dispatches,
-/// copies and barriers. Metal records into one <c>MTLCommandBuffer</c> a list, through one encoder at a time (render, compute or
-/// blit): a command of another kind ends the open encoder and opens the next. Every encoder is chained after the one before it
-/// by the device's fence (<see cref="Device.Fence"/>), across lists too: resources are untracked, so what Vulkan's barriers
-/// order is ordered here by the encoders' order, and <see cref="Barrier(in TextureBarrier)"/> only keeps the layout books.
-/// A list belongs to the thread that records it.
+/// copies and barriers. Metal 4 records into one <c>MTL4CommandBuffer</c> a list, through one encoder at a time (render, or
+/// compute, which copies too): a command of another kind ends the open encoder and opens the next. Every encoder begins with a
+/// barrier after everything queued before it, across lists too: resources are untracked and a queue's encoders may overlap. Inside
+/// a compute encoder the dispatches and copies overlap as well, so <see cref="Barrier(in TextureBarrier)"/> orders them as
+/// Vulkan's does. Shaders reach their bindings through an argument table the list owns. A list belongs to the thread that records it.
 /// </summary>
 public sealed unsafe partial class CommandList
 {
@@ -50,8 +53,22 @@ public sealed unsafe partial class CommandList
 	/// <summary>Counts up with every recording: occlusion queries tell the list's recordings apart.</summary>
 	internal int RecordingId;
 
-	/// <summary>The <c>MTLCommandBuffer</c> (retained) until it's committed or abandoned.</summary>
+	/// <summary>The <c>MTL4CommandBuffer</c>: made with the list and begun again with each recording.</summary>
 	nint commandBuffer;
+
+	/// <summary>The <c>MTL4CommandAllocator</c> its commands are recorded into, reset when the list begins again.</summary>
+	nint allocator;
+
+	/// <summary>Whether the command buffer has begun a recording and not ended it.</summary>
+	bool begun;
+
+	/// <summary>
+	/// The <c>MTL4ArgumentTable</c> every encoder of the list binds its buffers, texture and sampler through: the buffer indices of
+	/// <see cref="MetalAbi"/> (0 to 30), one built-in texture and sampler.
+	/// </summary>
+	nint argumentTable;
+
+	const int MaxBufferBinds = 31;
 
 	/// <summary>
 	/// What it has recorded since it began, for profiling: draw calls (an indirect call counts once), pipeline and descriptor
@@ -119,7 +136,11 @@ public sealed unsafe partial class CommandList
 
 		using ( new AutoreleasePool() )
 		{
-			commandBuffer = ObjC.Retain( ObjC.Send( device.CommandQueue, Sel.commandBufferWithUnretainedReferences ) );
+			if ( commandBuffer == 0 ) MakeBuffer();
+			else ObjC.Send( allocator, Sel.reset );
+
+			ObjC.Send( commandBuffer, Sel.beginCommandBufferWithAllocator_, allocator );
+			begun = true;
 			device.SetLabel( commandBuffer, name );
 		}
 
@@ -163,6 +184,7 @@ public sealed unsafe partial class CommandList
 		{
 			if ( rendering ) throw new InvalidOperationException( "Rendering wasn't ended" );
 			EndEncoder();
+			EndBuffer();
 			EndsSuspended = suspended;
 			recording = false;
 			endedUnsubmitted = true;
@@ -198,20 +220,55 @@ public sealed unsafe partial class CommandList
 		}
 	}
 
-	/// <summary>Drop an uncommitted command buffer: end what's open and release it.</summary>
+	/// <summary>Drop an uncommitted command buffer: end what's open. The list keeps it for the next recording.</summary>
 	internal void Abandon()
 	{
 		EndEncoder();
-		ObjC.Release( ref commandBuffer );
+		EndBuffer();
 	}
 
-	/// <summary>Hand the retained command buffer to the device to commit; the list forgets it.</summary>
+	/// <summary>End the recording and hand the command buffer to the device to commit; the list keeps it for the next recording.</summary>
 	internal nint TakeBuffer()
 	{
 		EndEncoder();
-		var buffer = commandBuffer;
-		commandBuffer = 0;
-		return buffer;
+		EndBuffer();
+		return commandBuffer;
+	}
+
+	// The command buffer and what it records through, made once: the device's queue reads them while they're in flight, so they're
+	// reused rather than released with each recording
+	void MakeBuffer()
+	{
+		commandBuffer = ObjC.Send( device.Mtl, Sel.newCommandBuffer );
+		allocator = ObjC.Send( device.Mtl, Sel.newCommandAllocator );
+
+		var descriptor = ObjC.New( ObjC.Class( "MTL4ArgumentTableDescriptor" ) );
+		ObjC.Send( descriptor, Sel.setMaxBufferBindCount_, MaxBufferBinds );
+		ObjC.Send( descriptor, Sel.setMaxTextureBindCount_, 1 );
+		ObjC.Send( descriptor, Sel.setMaxSamplerStateBindCount_, 1 );
+		nint error = 0;
+		argumentTable = ObjC.Send( device.Mtl, Sel.newArgumentTableWithDescriptor_error_, descriptor, (nint)(&error) );
+		ObjC.Release( ref descriptor );
+
+		if ( commandBuffer == 0 || allocator == 0 || argumentTable == 0 )
+		{
+			ReleaseBuffer();
+			throw new GpuException( $"Metal couldn't make a command buffer: {ObjC.Describe( error )}" );
+		}
+	}
+
+	void EndBuffer()
+	{
+		if ( !begun ) return;
+		begun = false;
+		ObjC.Send( commandBuffer, Sel.endCommandBuffer );
+	}
+
+	void ReleaseBuffer()
+	{
+		ObjC.Release( ref commandBuffer );
+		ObjC.Release( ref allocator );
+		ObjC.Release( ref argumentTable );
 	}
 
 	// Its texture barriers in the order recorded, which the device applies to the textures' layouts when it's submitted
@@ -238,7 +295,6 @@ public sealed unsafe partial class CommandList
 	{
 		if ( recording ) throw new InvalidOperationException( "A recording command list can't be recycled" );
 		LeaveGate();
-		ObjC.Release( ref commandBuffer );
 		RecycleBindings();
 		ReleasePages();
 	}
@@ -248,7 +304,8 @@ public sealed unsafe partial class CommandList
 	{
 		LeaveGate();
 		EndEncoder();
-		ObjC.Release( ref commandBuffer );
+		EndBuffer();
+		ReleaseBuffer();
 		DestroyPages();
 	}
 
@@ -276,10 +333,10 @@ public sealed unsafe partial class CommandList
 	}
 
 	//
-	// Encoders: one open at a time, each chained after the last by the device's fence
+	// Encoders: one open at a time, each begun with a barrier after the work queued before it
 	//
 
-	enum EncoderKind { None, Render, Compute, Blit }
+	enum EncoderKind { None, Render, Compute }
 
 	nint encoder;
 	EncoderKind encoderKind;
@@ -287,18 +344,8 @@ public sealed unsafe partial class CommandList
 	// The labels open (BeginLabel), pushed as debug groups on each encoder made while they are
 	readonly List<string> openLabels = new();
 
-	/// <summary>The open blit encoder, ending another kind first.</summary>
-	nint BlitEncoder()
-	{
-		if ( encoderKind == EncoderKind.Blit ) return encoder;
-		EndEncoder();
-		using var pool = new AutoreleasePool();
-		encoder = ObjC.Retain( ObjC.Send( commandBuffer, Sel.blitCommandEncoder ) );
-		encoderKind = EncoderKind.Blit;
-		ObjC.Send( encoder, Sel.waitForFence_, device.Fence );
-		NewEncoder();
-		return encoder;
-	}
+	/// <summary>The open encoder copies are recorded on: Metal 4's compute encoder, which copies too.</summary>
+	nint BlitEncoder() => ComputeEncoder();
 
 	/// <summary>The open compute encoder, ending another kind first.</summary>
 	nint ComputeEncoder()
@@ -308,19 +355,21 @@ public sealed unsafe partial class CommandList
 		using var pool = new AutoreleasePool();
 		encoder = ObjC.Retain( ObjC.Send( commandBuffer, Sel.computeCommandEncoder ) );
 		encoderKind = EncoderKind.Compute;
-		ObjC.Send( encoder, Sel.waitForFence_, device.Fence );
+		ObjC.Send( encoder, Sel.barrierAfterQueueStages_beforeStages_visibilityOptions_, MTLBarrier.StageAll, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.VisibilityDevice );
+		ObjC.Send( encoder, Sel.setArgumentTable_, argumentTable );
 		NewEncoder();
 		return encoder;
 	}
 
-	/// <summary>Open a render encoder for <paramref name="descriptor"/> (a <c>MTLRenderPassDescriptor</c>), ending the open encoder first.</summary>
+	/// <summary>Open a render encoder for <paramref name="descriptor"/> (a <c>MTL4RenderPassDescriptor</c>), ending the open encoder first.</summary>
 	nint RenderEncoder( nint descriptor )
 	{
 		EndEncoder();
 		using var pool = new AutoreleasePool();
 		encoder = ObjC.Retain( ObjC.Send( commandBuffer, Sel.renderCommandEncoderWithDescriptor_, descriptor ) );
 		encoderKind = EncoderKind.Render;
-		ObjC.Send( encoder, Sel.waitForFence_beforeStages_, device.Fence, MTLBarrier.StageVertex );
+		ObjC.Send( encoder, Sel.barrierAfterQueueStages_beforeStages_visibilityOptions_, MTLBarrier.StageAll, MTLBarrier.StageVertex | MTLBarrier.StageFragment, MTLBarrier.VisibilityDevice );
+		ObjC.Send( encoder, Sel.setArgumentTable_atStages_, argumentTable, MTLBarrier.RenderStagesVertexFragment );
 		NewEncoder();
 		return encoder;
 	}
@@ -339,13 +388,11 @@ public sealed unsafe partial class CommandList
 		ForgetBindingState();
 	}
 
-	/// <summary>End the open encoder, if any, after the fence is updated for the next one.</summary>
+	/// <summary>End the open encoder, if any.</summary>
 	void EndEncoder()
 	{
 		if ( encoder == 0 ) return;
 		for ( int i = 0; i < openLabels.Count; i++ ) ObjC.Send( encoder, Sel.popDebugGroup );
-		if ( encoderKind == EncoderKind.Render ) ObjC.Send( encoder, Sel.updateFence_afterStages_, device.Fence, MTLBarrier.StageFragment );
-		else ObjC.Send( encoder, Sel.updateFence_, device.Fence );
 		ObjC.Send( encoder, Sel.endEncoding );
 		ObjC.Release( ref encoder );
 		encoderKind = EncoderKind.None;
@@ -420,18 +467,20 @@ public sealed unsafe partial class CommandList
 	}
 
 	//
-	// Barriers: encoders run in the order they're recorded, each after the one before (the device's fence), so a barrier only
-	// keeps the books: the layouts textures are left in, and what the list asked for, counted.
+	// Barriers: an encoder begins after everything queued before it (see ComputeEncoder), so one only matters inside a compute
+	// encoder, whose dispatches and copies overlap otherwise. Textures' layouts are kept in the device's books, and what the list
+	// asked for counted.
 	//
 
 	const ulong FullStages = (ulong)(PipelineStage.AllCommands | PipelineStage.AllGraphics);
 
 	/// <summary>
-	/// Order accesses to a texture and move it between layouts. Here, only the device's record of its layout changes.
+	/// Order accesses to a texture and move it between layouts: the device's record of its layout changes, and a compute encoder's work is ordered around it.
 	/// </summary>
 	public void Barrier( in TextureBarrier barrier )
 	{
 		OutsideRendering();
+		EncoderBarrier();
 		ref var record = ref device.Get( barrier.Texture );
 
 		// Where it leaves the texture, for the device to follow once the list is submitted (Device.ApplyLayouts)
@@ -449,6 +498,7 @@ public sealed unsafe partial class CommandList
 	public void Barrier( in BufferBarrier barrier )
 	{
 		OutsideRendering();
+		EncoderBarrier();
 		device.Get( barrier.Buffer );
 		CountBarrier( (ulong)barrier.SourceStage );
 		barrierDetail.Buffers++;
@@ -458,8 +508,16 @@ public sealed unsafe partial class CommandList
 	public void Barrier( PipelineStage sourceStage, MemoryAccess sourceAccess, PipelineStage destinationStage, MemoryAccess destinationAccess )
 	{
 		OutsideRendering();
+		EncoderBarrier();
 		CountBarrier( (ulong)sourceStage );
 		barrierDetail.Memory++;
+	}
+
+	// Inside a compute encoder, its dispatches and copies overlap: later ones wait for the earlier ones' writes
+	void EncoderBarrier()
+	{
+		if ( encoderKind != EncoderKind.Compute ) return;
+		ObjC.Send( encoder, Sel.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.VisibilityDevice );
 	}
 
 	void CountBarrier( ulong sourceStages )

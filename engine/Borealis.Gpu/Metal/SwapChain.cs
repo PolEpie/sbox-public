@@ -92,6 +92,9 @@ public sealed unsafe class SwapChain : IDisposable
 		ObjC.Send( layer, Sel.setFramebufferOnly_, 0 );
 		ObjC.Send( layer, Sel.setMaximumDrawableCount_, ImageCount );
 		ObjC.Send( layer, Sel.setAllowsNextDrawableTimeout_, 1 );
+
+		// The layer's drawables are resident for the queue as long as the layer is
+		ObjC.Send( device.CommandQueue, Sel.addResidencySet_, ObjC.Send( layer, Sel.residencySet ) );
 		SetPace( info.PresentMode );
 		Resize( info.Width, info.Height, wait: false );
 		device.Register( this );
@@ -207,16 +210,14 @@ public sealed unsafe class SwapChain : IDisposable
 			device.Submit( list, default, this );
 		}
 
-		// The present goes in a command buffer of its own after the image's: the queue runs them in order, so the drawable is
-		// presented once its drawing is scheduled, and the CPU doesn't wait for that (waitUntilScheduled cost ~0.5 ms a frame)
+		// The present goes on the queue after the image's work: the display takes the drawable once the queue has finished it, and
+		// the CPU doesn't wait for that
 		device.Flush();
 		device.RememberEvent( "presenting", 0 );
 		if ( drawable != 0 && !device.IsLost )
 		{
-			using var pool = new AutoreleasePool();
-			var buffer = ObjC.Send( device.CommandQueue, Sel.commandBuffer ); // retains the drawable until it's presented
-			ObjC.Send( buffer, Sel.presentDrawable_, drawable );
-			ObjC.Send( buffer, Sel.commit );
+			ObjC.Send( device.CommandQueue, Sel.signalDrawable_, drawable );
+			ObjC.Send( drawable, Sel.present );
 		}
 
 		ReleaseDrawable();
@@ -225,6 +226,12 @@ public sealed unsafe class SwapChain : IDisposable
 
 	/// <summary>The device submitted a list for the current image.</summary>
 	internal void NoteSubmitted() => SubmitsForImage++;
+
+	/// <summary>The queue waits for the image's drawable before the first work that draws into it: the display may still be reading it.</summary>
+	internal void WaitForDrawable()
+	{
+		if ( drawable != 0 ) ObjC.Send( device.CommandQueue, Sel.waitForDrawable_, drawable );
+	}
 
 	void ReleaseDrawable() => ObjC.Release( ref drawable );
 
@@ -243,6 +250,7 @@ public sealed unsafe class SwapChain : IDisposable
 		device.WaitIdle();
 		ReleaseDrawable();
 		DropHandles();
+		ObjC.Send( device.CommandQueue, Sel.removeResidencySet_, ObjC.Send( layer, Sel.residencySet ) );
 		ObjC.Release( ref layer );
 		device.Unregister( this );
 	}

@@ -26,8 +26,11 @@ internal sealed unsafe class BindlessTable : IDisposable
 	// What a slot that holds nothing points at (SetDefaults), or 0 before it's run
 	ulong defaultTexture, defaultStorage, defaultSampler, defaultBuffer, defaultBufferSize;
 
-	/// <summary>The <c>MTLBuffer</c> every draw and dispatch binds at index <see cref="ShaderAbi.BindlessSet"/>.</summary>
+	/// <summary>The <c>MTLBuffer</c> of the table.</summary>
 	public nint Buffer => buffer;
+
+	/// <summary>Where the table is on the GPU: every draw and dispatch binds it at index <see cref="ShaderAbi.BindlessSet"/>.</summary>
+	public ulong TableAddress { get; }
 
 	/// <summary>Hands out slots from <paramref name="first"/>: never-used ones first, then freed ones.</summary>
 	sealed class SlotAllocator( int capacity, int stride, string kind, int first = 0 )
@@ -75,6 +78,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 		buffers = new SlotAllocator( BufferCount, 1, "raw buffer" );
 
 		(buffer, var mapped) = device.MakeSharedBuffer( (MetalAbi.BindlessIdCount + 1L) * 8, "Bindless" );
+		TableAddress = (ulong)ObjC.Send( buffer, Sel.gpuAddress );
 		words = (ulong*)mapped;
 	}
 

@@ -152,7 +152,7 @@ internal static unsafe class ObjC
 	/// <summary><c>newTextureViewWithPixelFormat:textureType:levels:slices:</c>.</summary>
 	public static nint Send( nint o, nint s, nint format, nint type, NSRange levels, NSRange slices ) => ((delegate* unmanaged<nint, nint, nint, nint, NSRange, NSRange, nint>)send)( o, s, format, type, levels, slices );
 
-	// Blit encoder copies
+	// Copies, on the compute encoder
 	public static nint SendCopyTexture( nint o, nint s, nint source, nint sourceSlice, nint sourceLevel, MTLOrigin sourceOrigin, MTLSize sourceSize, nint destination, nint destinationSlice, nint destinationLevel, MTLOrigin destinationOrigin )
 		=> ((delegate* unmanaged<nint, nint, nint, nint, nint, MTLOrigin, MTLSize, nint, nint, nint, MTLOrigin, nint>)send)( o, s, source, sourceSlice, sourceLevel, sourceOrigin, sourceSize, destination, destinationSlice, destinationLevel, destinationOrigin );
 
@@ -183,7 +183,7 @@ internal static unsafe class ObjC
 	public static void SendFast( nint o, nint s, nint a, nint b, nint c, nint d, nint e, nint f ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, nint, nint, nint, nint, nint, nint, nint>)send)( o, s, a, b, c, d, e, f );
 	public static void SendFast( nint o, nint s, nint a, nint b, nint c, nint d, nint e, nint f, nint g, nint h ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, nint, nint, nint, nint, nint, nint, nint, nint, nint>)send)( o, s, a, b, c, d, e, f, g, h );
 	public static void SendFast( nint o, nint s, MTLSize a, MTLSize b ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, MTLSize, MTLSize, nint>)send)( o, s, a, b );
-	public static void SendFast( nint o, nint s, nint a, nint b, MTLSize c ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, nint, nint, MTLSize, nint>)send)( o, s, a, b, c );
+	public static void SendFast( nint o, nint s, nint a, MTLSize b ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, nint, MTLSize, nint>)send)( o, s, a, b );
 	public static void SendFast( nint o, nint s, nint a, NSRange b, nint c ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, nint, NSRange, nint, nint>)send)( o, s, a, b, c );
 	public static void SendFast( nint o, nint s, float a, float b, float c ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, float, float, float, nint>)send)( o, s, a, b, c );
 	public static void SendFast( nint o, nint s, MTLViewport a ) => ((delegate* unmanaged[SuppressGCTransition]<nint, nint, MTLViewport, nint>)send)( o, s, a );

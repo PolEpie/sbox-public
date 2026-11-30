@@ -35,6 +35,7 @@ public sealed unsafe partial class CommandList
 			Buffer = page.Buffer,
 			Offset = offset,
 			Data = new Span<byte>( (void*)(page.Mapped + (nint)offset), size ),
+			Address = page.Address + (ulong)offset,
 		};
 	}
 
@@ -92,7 +93,7 @@ public sealed unsafe partial class CommandList
 
 		ref var record = ref device.Get( buffer );
 		Interlocked.Add( ref device.UploadPageBytes, pageSize );
-		return new UploadPage { Buffer = buffer, MtlBuffer = record.Buffer, Mapped = ObjC.Send( record.Buffer, Sel.contents ), Size = pageSize, Class = pageClass };
+		return new UploadPage { Buffer = buffer, MtlBuffer = record.Buffer, Mapped = ObjC.Send( record.Buffer, Sel.contents ), Address = record.GpuAddress, Size = pageSize, Class = pageClass };
 	}
 
 	/// <summary>Return this list's upload pages to the device, after the list has completed on the GPU.</summary>
@@ -352,7 +353,7 @@ public sealed unsafe partial class CommandList
 			? device.Builtin.BlitPipeline( 0, dst.Format, samples, true )
 			: device.Builtin.BlitPipeline( dst.Format, 0, samples, false );
 
-		var descriptor = ObjC.Send( ObjC.Class( "MTLRenderPassDescriptor" ), Sel.renderPassDescriptor );
+		var descriptor = ObjC.New( RenderSel.RenderPassDescriptor );
 		if ( depth )
 		{
 			var attachment = ObjC.Send( descriptor, Sel.depthAttachment );
@@ -365,6 +366,7 @@ public sealed unsafe partial class CommandList
 		}
 
 		var encoder = RenderEncoder( descriptor );
+		ObjC.Release( ref descriptor );
 		ObjC.SendFast( encoder, Sel.setRenderPipelineState_, pipeline );
 		ObjC.SendFast( encoder, Sel.setViewport_, new MTLViewport
 		{
@@ -377,10 +379,10 @@ public sealed unsafe partial class CommandList
 		rect[1] = from.Y / (float)srcHeight;
 		rect[2] = from.Width / (float)srcWidth;
 		rect[3] = from.Height / (float)srcHeight;
-		ObjC.SendFast( encoder, Sel.setVertexBytes_length_atIndex_, (nint)rect, 16, 0 );
+		BindBytes( 0, (nint)rect, 16 );
 
-		ObjC.SendFast( encoder, Sel.setFragmentTexture_atIndex_, view, 0 );
-		ObjC.SendFast( encoder, Sel.setFragmentSamplerState_atIndex_, filter == Filter.Nearest ? device.Builtin.PointSampler : device.Builtin.LinearSampler, 0 );
+		ObjC.SendFast( argumentTable, Sel.setTexture_atIndex_, ObjC.Send( view, Sel.gpuResourceID ), 0 );
+		ObjC.SendFast( argumentTable, Sel.setSamplerState_atIndex_, ObjC.Send( filter == Filter.Nearest ? device.Builtin.PointSampler : device.Builtin.LinearSampler, Sel.gpuResourceID ), 0 );
 		if ( depth ) ObjC.SendFast( encoder, Sel.setDepthStencilState_, device.Builtin.BuiltinDepthState );
 
 		ObjC.SendFast( encoder, Sel.drawPrimitives_vertexStart_vertexCount_, (nint)MTLPrimitiveType.Triangle, 0, 3 );
@@ -417,13 +419,14 @@ public sealed unsafe partial class CommandList
 		} );
 
 		var target = whole ? dst.Image : device.Get( scratch ).Image;
-		var descriptor = ObjC.Send( ObjC.Class( "MTLRenderPassDescriptor" ), Sel.renderPassDescriptor );
+		var descriptor = ObjC.New( RenderSel.RenderPassDescriptor );
 		var color = ObjC.Send( ObjC.Send( descriptor, Sel.colorAttachments ), Sel.objectAtIndexedSubscript_, 0 );
 		CopyAttachment( color, src.Image, 0, 0, MTLLoadAction.Load, MTLStoreAction.MultisampleResolve );
 		ObjC.SendFast( color, Sel.setResolveTexture_, target );
 		ObjC.SendFast( color, Sel.setResolveLevel_, 0 );
 		ObjC.SendFast( color, Sel.setResolveSlice_, 0 );
 		RenderEncoder( descriptor );
+		ObjC.Release( ref descriptor );
 		EndEncoder();
 
 		if ( whole ) return;
@@ -451,7 +454,7 @@ public sealed unsafe partial class CommandList
 			{
 				for ( int plane = 0; plane < planes; plane++ )
 				{
-					var descriptor = ObjC.Send( ObjC.Class( "MTLRenderPassDescriptor" ), Sel.renderPassDescriptor );
+					var descriptor = ObjC.New( RenderSel.RenderPassDescriptor );
 					if ( format.IsDepth() )
 					{
 						var attachment = ObjC.Send( descriptor, Sel.depthAttachment );
@@ -472,6 +475,7 @@ public sealed unsafe partial class CommandList
 					}
 
 					RenderEncoder( descriptor );
+					ObjC.Release( ref descriptor );
 					EndEncoder();
 				}
 			}
@@ -507,19 +511,19 @@ public sealed unsafe partial class CommandList
 		}
 	}
 
-	/// <summary>Copy bytes between buffers on a blit encoder.</summary>
+	/// <summary>Copy bytes between buffers on the copy encoder.</summary>
 	void CopyBufferRange( nint encoder, BufferHandle source, long sourceOffset, BufferHandle destination, long destinationOffset, long size )
 	{
 		CopyBufferRange( encoder, device.Get( source ).Buffer, sourceOffset, destination, destinationOffset, size );
 	}
 
-	/// <summary>Copy bytes from a Metal buffer into a buffer on a blit encoder.</summary>
+	/// <summary>Copy bytes from a Metal buffer into a buffer on the copy encoder.</summary>
 	void CopyBufferRange( nint encoder, nint source, long sourceOffset, BufferHandle destination, long destinationOffset, long size )
 	{
 		ObjC.Send( encoder, Sel.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size_, source, (nint)sourceOffset, device.Get( destination ).Buffer, (nint)destinationOffset, (nint)size );
 	}
 
-	/// <summary>Copy tightly packed rows from a buffer into a texture region on a blit encoder.</summary>
+	/// <summary>Copy tightly packed rows from a buffer into a texture region on the copy encoder.</summary>
 	void CopyBufferToTextureRegion( nint encoder, BufferHandle source, long offset, TextureHandle texture, int mip, int layer, int width, int height, int x, int y, int z, int slices )
 	{
 		ref var record = ref device.Get( texture );
@@ -531,7 +535,7 @@ public sealed unsafe partial class CommandList
 			record.Image, layer, mip, new MTLOrigin { X = x, Y = y, Z = z }, (nint)options );
 	}
 
-	/// <summary>Copy a region of one texture to another on a blit encoder.</summary>
+	/// <summary>Copy a region of one texture to another on the copy encoder.</summary>
 	static void CopyTextureRegion( nint encoder, nint source, int sourceSlice, int sourceLevel, MTLOrigin sourceOrigin, MTLSize size, nint destination, int destinationSlice, int destinationLevel, MTLOrigin destinationOrigin )
 	{
 		ObjC.SendCopyTexture( encoder, Sel.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_,

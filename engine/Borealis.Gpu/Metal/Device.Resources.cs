@@ -20,6 +20,12 @@ namespace Borealis.Gpu
 		public nint Buffer;
 		public Allocation Memory;
 		public long Size;
+
+		/// <summary>Bytes of one element, as it was made with (<see cref="BufferInfo.Stride"/>); 0 where it didn't say.</summary>
+		public int Stride;
+
+		/// <summary>Where the buffer is on the GPU: draws and dispatches name it by this address.</summary>
+		public ulong GpuAddress;
 		public BufferUsage Usage;
 		public MemoryLocation Location;
 		public string Name;
@@ -203,7 +209,7 @@ namespace Borealis.Gpu
 			MakeResident( buffer );
 			Interlocked.Add( ref allocatedBytes, info.Size );
 			var mapped = info.Memory == MemoryLocation.Device ? 0 : ObjC.Send( buffer, Sel.contents );
-			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = new Allocation( (ulong)info.Size, mapped ), Size = info.Size, Usage = info.Usage, Location = info.Memory, Name = info.Name } );
+			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = new Allocation( (ulong)info.Size, mapped ), Size = info.Size, Stride = info.Stride, GpuAddress = (ulong)ObjC.Send( buffer, Sel.gpuAddress ), Usage = info.Usage, Location = info.Memory, Name = info.Name } );
 			return new BufferHandle( index, generation );
 		}
 
@@ -220,6 +226,12 @@ namespace Borealis.Gpu
 		/// <summary>A buffer's size in bytes.</summary>
 		public long SizeOf( BufferHandle buffer ) => Get( buffer ).Size;
 
+		/// <summary>Bytes of one of a buffer's elements, as it was made with (<see cref="BufferInfo.Stride"/>); 0 where it didn't say.</summary>
+		public int StrideOf( BufferHandle buffer ) => Get( buffer ).Stride;
+
+		/// <summary>A buffer's name, as it was made with.</summary>
+		public string NameOf( BufferHandle buffer ) => Get( buffer ).Name;
+
 		/// <summary>Whether a handle names a buffer that hasn't been destroyed.</summary>
 		public bool IsAlive( BufferHandle buffer ) => Buffers.IsAlive( buffer.Index, buffer.Generation );
 
@@ -235,7 +247,7 @@ namespace Borealis.Gpu
 			if ( (info.Usage & (TextureUsage.ColorTarget | TextureUsage.DepthTarget)) != 0 ) usage |= MTLTextureUsage.RenderTarget;
 
 			// A texture that's written (blitted to, cleared, written by shaders) can be drawn to: ClearTexture and Blit are render
-			// passes, as Metal's blit encoder can neither clear a texture of any format nor scale or convert
+			// passes, as Metal's copy commands can neither clear a texture of any format nor scale or convert
 			else if ( (info.Usage & (TextureUsage.CopyDestination | TextureUsage.Storage)) != 0 && !info.Format.IsCompressed() ) usage |= MTLTextureUsage.RenderTarget;
 			if ( info.Format.HasSrgb() || info.Format.HasStencil() ) usage |= MTLTextureUsage.PixelFormatView;
 			return usage;
@@ -687,6 +699,14 @@ namespace Borealis.Gpu
 
 			/// <summary>This, tagged with the queue value it waits for.</summary>
 			public Garbage Tagged( ulong tag ) => new( this, tag );
+
+			/// <summary>The video memory a buffer or texture holds (not mapped memory, which is the CPU's to write); 0 for anything else.</summary>
+			public long MemoryBytes => Kind switch
+			{
+				GarbageKind.Buffer => Buffer.Memory.Mapped == 0 ? Buffer.Size : 0,
+				GarbageKind.Texture => (long)Texture.Memory.Size,
+				_ => 0,
+			};
 		}
 
 		readonly List<Garbage> garbage = new();
@@ -707,10 +727,21 @@ namespace Borealis.Gpu
 			lock ( garbage ) destroyedThisFrame.Add( new Garbage( free ) );
 		}
 
+		// As Defer, a resource by its record
 		void Defer( in Garbage item )
 		{
+			var bytes = item.MemoryBytes;
+			if ( bytes > 0 ) Interlocked.Add( ref retiringBytes, bytes );
 			lock ( garbage ) destroyedThisFrame.Add( item );
 		}
+
+		long retiringBytes;
+
+		/// <summary>
+		/// Bytes of video memory (not mapped) held by buffers and textures destroyed and not freed yet: waiting for the GPU to
+		/// finish the frames that may use them. Memory a load or a stream's swap has let go of but can't reuse yet.
+		/// </summary>
+		public long RetiringBytes => Interlocked.Read( ref retiringBytes );
 
 		/// <summary>Return a persistent binding set to its layout's free list once the GPU is done with it.</summary>
 		void DeferSet( in BindingSetRecord set )
@@ -737,8 +768,7 @@ namespace Borealis.Gpu
 		void CollectGarbage( bool force = false )
 		{
 			if ( force ) TagDestroyed();
-			graphicsQueue.Reap();
-			var completed = graphicsQueue.Reaped;
+			var completed = graphicsQueue.Completed;
 
 			lock ( due )
 			{
@@ -763,8 +793,10 @@ namespace Borealis.Gpu
 				}
 
 				using var pool = new AutoreleasePool();
+				long freed = 0;
 				foreach ( ref readonly var item in CollectionsMarshal.AsSpan( due ) )
 				{
+					freed += item.MemoryBytes;
 					switch ( item.Kind )
 					{
 						case GarbageKind.Callback: item.Free(); break;
@@ -779,6 +811,7 @@ namespace Borealis.Gpu
 				// What was removed from the residency set goes with its commit
 				if ( due.Count > 0 ) CommitResidency();
 				due.Clear();
+				if ( freed > 0 ) Interlocked.Add( ref retiringBytes, -freed );
 			}
 		}
 

@@ -183,10 +183,10 @@ internal static class MTLVertex
 	public const nint StepConstant = 0, StepPerVertex = 1, StepPerInstance = 2;
 }
 
-/// <summary>MTLCommandBuffer.h: <c>MTLCommandBufferStatus</c>.</summary>
-internal static class MTLCommandBufferStatus
+/// <summary>MTLDevice.h: <c>MTLGPUFamily</c>, for the one the Metal 4 command API needs.</summary>
+internal static class MTLGPUFamily
 {
-	public const nint NotEnqueued = 0, Enqueued = 1, Committed = 2, Scheduled = 3, Completed = 4, Error = 5;
+	public const nint Metal4 = 5002;
 }
 
 /// <summary>MTLLibrary.h: <c>MTLLanguageVersion</c> and <c>MTLMathMode</c>.</summary>
@@ -196,11 +196,18 @@ internal static class MTLLibrary
 	public const nint MathSafe = 0, MathRelaxed = 1, MathFast = 2;
 }
 
-/// <summary>MTLCommandEncoder.h and MTLRenderCommandEncoder.h: <c>MTLBarrierScope</c> and <c>MTLRenderStages</c>.</summary>
+/// <summary>
+/// MTLCommandEncoder.h: <c>MTLStages</c>; MTL4CommandEncoder.h: <c>MTL4VisibilityOptions</c>; MTLRenderCommandEncoder.h:
+/// <c>MTLRenderStages</c>. What Metal 4's barriers and argument tables name.
+/// </summary>
 internal static class MTLBarrier
 {
-	public const nint ScopeBuffers = 1, ScopeTextures = 2, ScopeRenderTargets = 4;
-	public const nint StageVertex = 1, StageFragment = 2;
+	public const nint StageVertex = 1, StageFragment = 2, StageDispatch = 1 << 27, StageBlit = 1 << 28;
+	public static readonly nint StageAll = nint.MaxValue;
+	public const nint VisibilityDevice = 1;
+
+	/// <summary><c>MTLRenderStages</c> the argument table of a render encoder binds at.</summary>
+	public const nint RenderStagesVertexFragment = 3;
 }
 
 /// <summary>MTLPixelFormat.h: <c>MTLPixelFormat</c>, the values the formats here map to.</summary>

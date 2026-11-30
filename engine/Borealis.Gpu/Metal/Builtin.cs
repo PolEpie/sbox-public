@@ -4,7 +4,7 @@ using System.Collections.Concurrent;
 namespace Borealis.Gpu.Metal;
 
 /// <summary>
-/// The MSL pipelines the device draws with where Metal's blit encoder can't: a scaled or converted blit, and the constant-depth
+/// The MSL pipelines the device draws with where Metal's copy commands can't: a scaled or converted blit, and the constant-depth
 /// clear of a region. The shader library compiles on first use; render pipeline states cache by their attachment formats and
 /// sample count; the point and linear samplers and the depth state that clears use live as long as the device.
 /// </summary>
@@ -168,6 +168,7 @@ internal sealed unsafe class BuiltinPipelines : IDisposable
 			ObjC.Send( descriptor, Sel.setMipFilter_, MTLSampler.MipNotMipmapped );
 			ObjC.Send( descriptor, Sel.setSAddressMode_, MTLSampler.AddressClampToEdge );
 			ObjC.Send( descriptor, Sel.setTAddressMode_, MTLSampler.AddressClampToEdge );
+			ObjC.Send( descriptor, Sel.setSupportArgumentBuffers_, 1 );
 
 			var sampler = ObjC.Send( device.Mtl, Sel.newSamplerStateWithDescriptor_, descriptor );
 			if ( sampler == 0 ) throw new GpuException( "Metal couldn't make a built-in sampler" );
