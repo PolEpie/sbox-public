@@ -130,11 +130,11 @@ public sealed unsafe partial class Device : IDisposable
 				CountedDrawsUnrolled = false,
 				TextureCompressionBC = ObjC.Send( Mtl, Sel.supportsBCTextureCompression ) != 0,
 				MaxAnisotropy = 16,
-				Timestamps = false,
+				Timestamps = true,
 				PreciseOcclusion = true,
 				PipelineStatistics = false,
 				HostQueryReset = true,
-				TimestampPeriod = 1,
+				TimestampPeriod = MachTickNanoseconds(),
 				MaxTextureSize = 16384,
 				ColorSampleCounts = sampleCounts,
 				UniformAlignment = 16,
@@ -173,6 +173,15 @@ public sealed unsafe partial class Device : IDisposable
 			throw;
 		}
 	}
+
+	[StructLayout( LayoutKind.Sequential )]
+	struct MachTimebase { public uint Numer, Denom; }
+
+	[DllImport( "/usr/lib/libSystem.B.dylib" )]
+	static extern int mach_timebase_info( out MachTimebase info );
+
+	// Counter heap timestamps are in mach absolute time: 125/3 ns a tick on Apple silicon
+	static float MachTickNanoseconds() => mach_timebase_info( out var info ) == 0 && info.Denom != 0 ? (float)info.Numer / info.Denom : 1;
 
 	//
 	// Labels
@@ -334,4 +343,7 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	nint residencySet;
+
+	/// <summary>The residency set every resource is in.</summary>
+	internal nint ResidencySet => residencySet;
 }

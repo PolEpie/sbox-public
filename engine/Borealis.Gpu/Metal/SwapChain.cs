@@ -1,5 +1,6 @@
 using Borealis.Gpu.Metal;
 using System.Diagnostics;
+using System.Threading;
 
 namespace Borealis.Gpu;
 
@@ -28,20 +29,38 @@ public struct SwapChainInfo
 }
 
 /// <summary>
-/// A window's chain of images to present, a <c>CAMetalLayer</c>'s drawables (<see cref="Device.CreateSwapChain"/>). Each frame:
-/// <see cref="Acquire"/> an image, draw into it, <see cref="Device.Submit"/> naming this swap chain, then <see cref="Present"/>.
-/// Belongs to the thread that drives frames.
+/// A window's chain of images to present (<see cref="Device.CreateSwapChain"/>). Each frame: <see cref="Acquire"/> an image, draw
+/// into it, <see cref="Device.Submit"/> naming this swap chain, then <see cref="Present"/>. Belongs to the thread that drives frames.
+/// The images are the swap chain's own; a thread of its own copies each to a <c>CAMetalLayer</c> drawable once the GPU has drawn it,
+/// so the thread that drives frames never waits for the display to give a drawable back.
 /// </summary>
 public sealed unsafe class SwapChain : IDisposable
 {
 	readonly Device device;
 	SwapChainInfo info;
 	nint layer;
-	nint drawable;
 	bool disposed;
 
-	// The drawables' textures the layer recycles, as texture handles: made once per texture
-	readonly Dictionary<nint, TextureHandle> handles = new();
+	// The images drawn into, each with the command buffer that copies it to a drawable
+	TextureHandle[] images = [];
+	nint[] natives = [];
+	nint[] allocators = [];
+	nint[] buffers = [];
+
+	// The present sequence number last queued for each image: its image is free once the presenter has signalled that number
+	ulong[] queuedPresent = [];
+	int slot;
+	int nextSlot;
+
+	// The presenter: a thread that waits for a frame's GPU work, takes a drawable (which waits for the display), copies the image
+	// into it on a queue of its own and presents it
+	readonly record struct PresentRequest( int Slot, ulong WaitValue, ulong Sequence );
+
+	readonly System.Collections.Concurrent.BlockingCollection<PresentRequest> requests = new();
+	readonly nint presentQueue;
+	readonly nint presented;
+	Thread presenter;
+	ulong presentSequence;
 	double noDrawableSince = -1;
 
 	/// <summary>The images' format.</summary>
@@ -56,7 +75,7 @@ public sealed unsafe class SwapChain : IDisposable
 	/// <summary>How presentation is paced now.</summary>
 	public PresentMode PresentMode { get; private set; }
 
-	/// <summary>How many images the layer cycles through.</summary>
+	/// <summary>How many images the swap chain cycles through.</summary>
 	public int ImageCount { get; private set; }
 
 	/// <summary>The image <see cref="Acquire"/> returned and <see cref="Present"/> hasn't presented yet.</summary>
@@ -73,8 +92,11 @@ public sealed unsafe class SwapChain : IDisposable
 	/// <summary>Submissions for an image already submitted for, which went as ordinary ones.</summary>
 	public int RepeatedSubmits { get; internal set; }
 
-	/// <summary>Whether presents go through a thread of their own: they never do here, so this is only remembered.</summary>
+	/// <summary>Whether presents go through a thread of their own: they always do here, so this is only remembered.</summary>
 	public bool PresentOnThread { get; set; }
+
+	/// <summary>Whether a present waits for its frame to be drawn: never here, a thread of the swap chain's does.</summary>
+	internal bool PresentWaitsForGpu => false;
 
 	internal SwapChain( Device device, in SwapChainInfo info )
 	{
@@ -84,17 +106,24 @@ public sealed unsafe class SwapChain : IDisposable
 		using var pool = new AutoreleasePool();
 		layer = ObjC.Retain( info.Surface.Window );
 
-		ImageCount = Math.Clamp( info.ImageCount == 0 ? 3 : info.ImageCount, 2, 3 );
+		// One image more than the layer has drawables: the frame thread has one to draw into while the layer's are with the display
+		ImageCount = Math.Clamp( info.ImageCount == 0 ? 3 : info.ImageCount, 2, 3 ) + 1;
 		var pixelFormat = info.Linear ? MTLPixelFormat.BGRA8Unorm : MTLPixelFormat.BGRA8UnormSrgb;
 		Format = info.Linear ? Format.BGRA8Unorm : Format.BGRA8Srgb;
 		ObjC.Send( layer, Sel.setDevice_, device.Mtl );
 		ObjC.Send( layer, Sel.setPixelFormat_, pixelFormat );
 		ObjC.Send( layer, Sel.setFramebufferOnly_, 0 );
-		ObjC.Send( layer, Sel.setMaximumDrawableCount_, ImageCount );
+		ObjC.Send( layer, Sel.setMaximumDrawableCount_, 3 );
 		ObjC.Send( layer, Sel.setAllowsNextDrawableTimeout_, 1 );
 
-		// The layer's drawables are resident for the queue as long as the layer is
-		ObjC.Send( device.CommandQueue, Sel.addResidencySet_, ObjC.Send( layer, Sel.residencySet ) );
+		presentQueue = ObjC.Send( device.Mtl, Sel.newMTL4CommandQueue );
+		presented = ObjC.Send( device.Mtl, Sel.newSharedEvent );
+		if ( presentQueue == 0 || presented == 0 ) throw new GpuException( "Metal didn't make a presentation queue" );
+		device.SetLabel( presentQueue, "Borealis.Gpu present" );
+
+		// The images are resident for the presenter's queue as they are for the device's, and so are the layer's drawables
+		ObjC.Send( presentQueue, Sel.addResidencySet_, device.ResidencySet );
+		ObjC.Send( presentQueue, Sel.addResidencySet_, ObjC.Send( layer, Sel.residencySet ) );
 		SetPace( info.PresentMode );
 		Resize( info.Width, info.Height, wait: false );
 		device.Register( this );
@@ -115,11 +144,12 @@ public sealed unsafe class SwapChain : IDisposable
 	void Resize( int width, int height, bool wait )
 	{
 		if ( wait ) device.WaitIdle();
-		ReleaseDrawable();
-		DropHandles();
+		WaitForPresents();
+		DestroyImages();
 		Width = Math.Max( width, 0 );
 		Height = Math.Max( height, 0 );
 		ObjC.Send( layer, Sel.setDrawableSize_, new CGSize( Width, Height ) );
+		if ( Width > 0 && Height > 0 ) CreateImages();
 	}
 
 	/// <summary>Pace presentation differently from now on (vsync switched). Not while an image is acquired.</summary>
@@ -127,39 +157,25 @@ public sealed unsafe class SwapChain : IDisposable
 	{
 		if ( Current.IsValid ) throw new InvalidOperationException( "An image is acquired" );
 		if ( info.PresentMode == mode ) return;
+		WaitForPresents();
 		SetPace( mode );
 	}
 
-	/// <summary>
-	/// Take the next image to draw into. Returns false, with no image, while the window is minimised or no image came back.
-	/// </summary>
-	public bool Acquire( out TextureHandle image )
+	void CreateImages()
 	{
-		image = default;
-		if ( Current.IsValid ) throw new InvalidOperationException( "The last acquired image wasn't presented" );
-		if ( Width == 0 || Height == 0 ) return false;
-		device.ThrowIfLost( "nextDrawable" );
+		images = new TextureHandle[ImageCount];
+		natives = new nint[ImageCount];
+		allocators = new nint[ImageCount];
+		buffers = new nint[ImageCount];
+		queuedPresent = new ulong[ImageCount];
+		slot = nextSlot = 0;
 
-		using var pool = new AutoreleasePool();
-		var next = ObjC.Send( layer, Sel.nextDrawable );
-		if ( next == 0 )
+		for ( var i = 0; i < ImageCount; i++ )
 		{
-			// The layer gives up after a second: a swap chain that never gets an image is a stuck display
-			var now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-			if ( noDrawableSince < 0 ) noDrawableSince = now;
-			else if ( now - noDrawableSince >= device.HangSeconds ) device.MarkLost( $"No swap chain image came back in {now - noDrawableSince:F0} s" );
-			return false;
-		}
-
-		noDrawableSince = -1;
-		drawable = ObjC.Retain( next );
-		var texture = ObjC.Send( drawable, Sel.texture );
-		if ( !handles.TryGetValue( texture, out var handle ) )
-		{
-			var size = new TextureInfo
+			images[i] = device.CreateTexture( new TextureInfo
 			{
-				Width = (int)ObjC.Send( texture, Sel.width ),
-				Height = (int)ObjC.Send( texture, Sel.height ),
+				Width = Width,
+				Height = Height,
 				Depth = 1,
 				Layers = 1,
 				Mips = 1,
@@ -168,15 +184,74 @@ public sealed unsafe class SwapChain : IDisposable
 				Format = Format,
 				Usage = TextureUsage.ColorTarget | TextureUsage.CopyDestination,
 				Name = "Swap chain",
-			};
+			} );
 
-			handle = device.AddExternalTexture( texture, size, ObjC.Send( texture, Sel.pixelFormat ) );
-			handles[texture] = handle;
+			natives[i] = device.Get( images[i] ).Image;
+			buffers[i] = ObjC.Send( device.Mtl, Sel.newCommandBuffer );
+			allocators[i] = ObjC.Send( device.Mtl, Sel.newCommandAllocator );
+			if ( buffers[i] == 0 || allocators[i] == 0 ) throw new GpuException( "Metal couldn't make a command buffer for the swap chain" );
+		}
+	}
+
+	void DestroyImages()
+	{
+		foreach ( var image in images ) device.Destroy( image );
+		for ( var i = 0; i < buffers.Length; i++ )
+		{
+			ObjC.Release( ref buffers[i] );
+			ObjC.Release( ref allocators[i] );
 		}
 
+		images = [];
+		natives = [];
+		allocators = [];
+		buffers = [];
+		queuedPresent = [];
+		Current = default;
+	}
+
+	ulong Presented => (ulong)ObjC.Send( presented, Sel.signaledValue );
+
+	// Wait for the presenter to have taken <value>'s frame; a display that never takes one is taken as a stuck device
+	bool WaitForPresent( ulong value )
+	{
+		if ( value == 0 || Presented >= value ) return true;
+		var start = Stopwatch.GetTimestamp();
+		while ( !device.IsLost )
+		{
+			if ( (ObjC.Send( presented, Sel.waitUntilSignaledValue_timeoutMS_, (nint)value, 500 ) & 0xFF) != 0 ) return true;
+			var waited = Stopwatch.GetElapsedTime( start ).TotalSeconds;
+			if ( waited >= device.HangSeconds )
+			{
+				device.MarkLost( $"The display took no swap chain image in {waited:F0} s" );
+				return false;
+			}
+		}
+
+		return false;
+	}
+
+	void WaitForPresents() => WaitForPresent( presentSequence );
+
+	/// <summary>
+	/// Take the next image to draw into. Returns false, with no image, while the window is minimised or the images are still
+	/// with the display.
+	/// </summary>
+	public bool Acquire( out TextureHandle image )
+	{
+		image = default;
+		if ( Current.IsValid ) throw new InvalidOperationException( "The last acquired image wasn't presented" );
+		if ( Width == 0 || Height == 0 || images.Length == 0 ) return false;
+		device.ThrowIfLost( "Acquire" );
+
+		var next = nextSlot;
+		if ( !WaitForPresent( queuedPresent[next] ) ) return false;
+
+		slot = next;
+		nextSlot = (next + 1) % images.Length;
 		SubmitsForImage = 0;
-		device.RememberEvent( "acquired image:", (long)texture );
-		Current = image = handle;
+		device.RememberEvent( "acquired image:", slot );
+		Current = image = images[slot];
 		return true;
 	}
 
@@ -210,48 +285,96 @@ public sealed unsafe class SwapChain : IDisposable
 			device.Submit( list, default, this );
 		}
 
-		// The present goes on the queue after the image's work: the display takes the drawable once the queue has finished it, and
-		// the CPU doesn't wait for that
+		// The presenter takes it from here, once the image's work is done: the CPU doesn't wait for that, nor for the display
 		device.Flush();
 		device.RememberEvent( "presenting", 0 );
-		if ( drawable != 0 && !device.IsLost )
+		var request = new PresentRequest( slot, device.GraphicsFlushed, ++presentSequence );
+		queuedPresent[slot] = request.Sequence;
+		Current = default;
+		if ( presenter is null )
 		{
-			ObjC.Send( device.CommandQueue, Sel.signalDrawable_, drawable );
-			ObjC.Send( drawable, Sel.present );
+			presenter = new Thread( PresentLoop ) { IsBackground = true, Name = "Borealis.Gpu present" };
+			presenter.Start();
 		}
 
-		ReleaseDrawable();
-		Current = default;
+		requests.Add( request );
 	}
 
 	/// <summary>The device submitted a list for the current image.</summary>
 	internal void NoteSubmitted() => SubmitsForImage++;
 
-	/// <summary>The queue waits for the image's drawable before the first work that draws into it: the display may still be reading it.</summary>
-	internal void WaitForDrawable()
+	void PresentLoop()
 	{
-		if ( drawable != 0 ) ObjC.Send( device.CommandQueue, Sel.waitForDrawable_, drawable );
+		foreach ( var request in requests.GetConsumingEnumerable() )
+		{
+			try
+			{
+				using var pool = new AutoreleasePool();
+				PresentOne( request );
+			}
+			catch ( Exception e )
+			{
+				device.Warn( "Borealis.Gpu.PresentFailed", $"A swap chain image couldn't be presented: {e.Message}" );
+			}
+			finally
+			{
+				// Whatever happened, the image is free again
+				ObjC.Send( presentQueue, Sel.signalEvent_value_, presented, (nint)request.Sequence );
+			}
+		}
 	}
 
-	void ReleaseDrawable() => ObjC.Release( ref drawable );
-
-	void DropHandles()
+	void PresentOne( in PresentRequest request )
 	{
-		foreach ( var handle in handles.Values ) device.RemoveExternalTexture( handle );
-		handles.Clear();
-		Current = default;
+		// The frame's work is done first: a drawable is held from here until it is presented, and waiting for the work with
+		// one in hand would keep the display from using it
+		if ( request.WaitValue != 0 ) device.WaitGraphics( request.WaitValue );
+		if ( device.IsLost ) return;
+
+		var drawable = ObjC.Send( layer, Sel.nextDrawable );
+		if ( drawable == 0 )
+		{
+			// The layer gives up after a second: a swap chain that never gets an image is a stuck display
+			var now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+			if ( noDrawableSince < 0 ) noDrawableSince = now;
+			else if ( now - noDrawableSince >= device.HangSeconds ) device.MarkLost( $"No swap chain image came back in {now - noDrawableSince:F0} s" );
+			return;
+		}
+
+		noDrawableSince = -1;
+		var texture = ObjC.Send( drawable, Sel.texture );
+		var allocator = allocators[request.Slot];
+		var buffer = buffers[request.Slot];
+		ObjC.Send( allocator, Sel.reset );
+		ObjC.Send( buffer, Sel.beginCommandBufferWithAllocator_, allocator );
+		var encoder = ObjC.Send( buffer, Sel.computeCommandEncoder );
+		ObjC.SendCopyTexture( encoder, Sel.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_,
+			natives[request.Slot], 0, 0, default, new MTLSize { Width = Width, Height = Height, Depth = 1 }, texture, 0, 0, default );
+		ObjC.Send( encoder, Sel.endEncoding );
+		ObjC.Send( buffer, Sel.endCommandBuffer );
+
+		// The display may still be reading the drawable: the copy waits for it
+		ObjC.Send( presentQueue, Sel.waitForDrawable_, drawable );
+		var options = CommitFeedback.NewOptions( device.FeedbackBlock );
+		ObjC.Send( presentQueue, Sel.commit_count_options_, (nint)(&buffer), 1, options );
+		ObjC.Release( options );
+		ObjC.Send( presentQueue, Sel.signalDrawable_, drawable );
+		ObjC.Send( drawable, Sel.present );
 	}
 
-	/// <summary>Wait for the GPU and let the layer go.</summary>
+	/// <summary>Wait for the GPU and the presenter, and let the layer go.</summary>
 	public void Dispose()
 	{
 		if ( disposed ) return;
 		disposed = true;
 		device.WaitIdle();
-		ReleaseDrawable();
-		DropHandles();
-		ObjC.Send( device.CommandQueue, Sel.removeResidencySet_, ObjC.Send( layer, Sel.residencySet ) );
+		WaitForPresents();
+		requests.CompleteAdding();
+		presenter?.Join();
+		DestroyImages();
 		ObjC.Release( ref layer );
+		ObjC.Release( presentQueue );
+		ObjC.Release( presented );
 		device.Unregister( this );
 	}
 }

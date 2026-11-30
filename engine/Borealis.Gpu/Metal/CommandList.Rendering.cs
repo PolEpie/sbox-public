@@ -37,6 +37,7 @@ namespace Borealis.Gpu
 			public static readonly nint dispatchThreadgroups_threadsPerThreadgroup_ = ObjC.Selector( "dispatchThreadgroups:threadsPerThreadgroup:" );
 			public static readonly nint dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup_ =
 				ObjC.Selector( "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:" );
+			public static readonly nint writeTimestamp_afterStage_intoHeap_atIndex_ = ObjC.Selector( "writeTimestampWithGranularity:afterStage:intoHeap:atIndex:" );
 		}
 
 		// Rendering scope: the pass as the scope began it, and whether its encoder has been made

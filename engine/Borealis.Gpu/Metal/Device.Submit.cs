@@ -449,7 +449,7 @@ namespace Borealis.Gpu
 
 					// Lists waiting to go with this one go first, in order, each with the value it took
 					CommitPending( queue, counting: false );
-					Commit( queue, list, value, swapChain );
+					Commit( queue, list, value );
 					accepted = true;
 
 					// A scope it leaves suspended ends in this submission: nothing after it can resume it
@@ -562,13 +562,11 @@ namespace Borealis.Gpu
 			Volatile.Write( ref queue.Flushed, IsLost ? queue.Submitted : last );
 		}
 
-		// Commit a list's command buffer: the queue signals its value once the GPU is done with it. The first work that draws into
-		// a swap chain's image waits for its drawable (the display may still be reading it)
-		void Commit( DeviceQueue queue, CommandList list, ulong value, SwapChain swapChain = null )
+		// Commit a list's command buffer: the queue signals its value once the GPU is done with it
+		void Commit( DeviceQueue queue, CommandList list, ulong value )
 		{
 			var buffer = list.TakeBuffer();
 			CommitResidency();
-			swapChain?.WaitForDrawable();
 			var options = CommitFeedback.NewOptions( FeedbackBlock );
 			ObjC.Send( CommandQueue, Sel.commit_count_options_, (nint)(&buffer), 1, options );
 			ObjC.Release( options );
@@ -746,6 +744,12 @@ namespace Borealis.Gpu
 
 		/// <summary>The last point submitted to a queue.</summary>
 		public SyncPoint LastSubmitted( QueueType queue ) => new( queue, graphicsQueue.Submitted );
+
+		/// <summary>The last value committed on the graphics queue.</summary>
+		internal ulong GraphicsFlushed => Volatile.Read( ref graphicsQueue.Flushed );
+
+		/// <summary>Wait for the graphics queue to reach <paramref name="value"/>.</summary>
+		internal void WaitGraphics( ulong value ) => graphicsQueue.Wait( value );
 
 		internal void Register( SwapChain swapChain )
 		{

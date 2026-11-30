@@ -76,38 +76,93 @@ public sealed unsafe class OcclusionQueries : IDisposable
 }
 
 /// <summary>
-/// GPU timestamps: not available on Metal (<see cref="DeviceCapabilities.Timestamps"/> is false), so nothing is written and
-/// <see cref="TryRead"/> is false. Metal System Trace in Xcode times passes by their labels.
+/// GPU timestamps: a Metal 4 counter heap the command lists write into (<see cref="CommandList.WriteTimestamp"/>) and
+/// <see cref="TryRead"/> resolves on the CPU once the lists that wrote them have finished. A tick is <see cref="DeviceCapabilities.TimestampPeriod"/> nanoseconds (mach absolute time).
 /// </summary>
-public sealed class TimestampQueries : IDisposable
+public sealed unsafe class TimestampQueries : IDisposable
 {
 	readonly Device device;
+	nint heap;
+
+	// The list that last wrote each timestamp and which of its recordings, so a read waits for that list to finish
+	readonly CommandList[] writers;
+	readonly int[] recordings;
 
 	/// <summary>How many timestamps it has.</summary>
 	public int Count { get; }
+
+	/// <summary>The <c>MTL4CounterHeap</c>.</summary>
+	internal nint Heap => heap;
 
 	internal TimestampQueries( Device device, int count )
 	{
 		this.device = device;
 		Count = count;
+		writers = new CommandList[count];
+		recordings = new int[count];
+
+		using var pool = new AutoreleasePool();
+		var descriptor = ObjC.New( ObjC.Class( "MTL4CounterHeapDescriptor" ) );
+		ObjC.Send( descriptor, Sel.setType_, 1 );
+		ObjC.Send( descriptor, Sel.setCount_, count );
+		nint error = 0;
+		heap = ObjC.Send( device.Mtl, Sel.newCounterHeapWithDescriptor_error_, descriptor, (nint)(&error) );
+		ObjC.Release( ref descriptor );
+		if ( heap == 0 ) throw new GpuException( $"Metal couldn't make a timestamp heap of {count}: {ObjC.Describe( error )}" );
 	}
 
-	/// <summary>Always false: no timestamp is written.</summary>
+	/// <summary>Remember that <paramref name="list"/> wrote timestamp <paramref name="index"/>: it can't be read until the list has finished.</summary>
+	internal void Note( int index, CommandList list )
+	{
+		lock ( writers )
+		{
+			writers[index] = list;
+			recordings[index] = list.RecordingId;
+		}
+	}
+
+	/// <summary>Timestamps <paramref name="first"/> on into <paramref name="ticks"/>, once the work that wrote them has finished; false before.</summary>
 	public bool TryRead( int first, Span<ulong> ticks )
 	{
 		if ( first < 0 || first + ticks.Length > Count ) throw new ArgumentOutOfRangeException( nameof( first ) );
-		return false;
+		if ( heap == 0 || ticks.IsEmpty ) return heap != 0;
+
+		lock ( writers )
+		{
+			for ( int i = 0; i < ticks.Length; i++ )
+			{
+				var list = writers[first + i];
+
+				// A list recorded again since is long done; one still recording, or submitted and not finished, isn't
+				if ( list is not null && list.RecordingId == recordings[first + i] && (list.IsRecording || !list.Submitted.IsValid || !device.IsComplete( list.Submitted )) ) return false;
+			}
+		}
+
+		using var pool = new AutoreleasePool();
+		var data = ObjC.Send( heap, Sel.resolveCounterRange_, new NSRange( first, ticks.Length ) );
+		if ( data == 0 ) return false;
+
+		var available = (int)Math.Min( (long)ObjC.Send( data, Sel.length ) / sizeof( ulong ), ticks.Length );
+		new ReadOnlySpan<ulong>( (void*)ObjC.Send( data, Sel.bytes ), available ).CopyTo( ticks );
+		ticks[available..].Clear();
+		return true;
 	}
 
-	/// <summary>Reset timestamps on the CPU: nothing to reset.</summary>
+	/// <summary>Forget timestamps on the CPU: they're overwritten by the next frame's writes, so there's nothing to reset.</summary>
 	public void ResetOnHost( int first, int count )
 	{
 		if ( first < 0 || count < 0 || first + count > Count ) throw new ArgumentOutOfRangeException( nameof( first ) );
 		if ( !device.Capabilities.HostQueryReset ) throw new InvalidOperationException( "The device can't reset queries on the CPU" );
 	}
 
-	/// <summary>Nothing to free.</summary>
-	public void Dispose() { }
+	/// <summary>Release the heap once the GPU is done with it.</summary>
+	public void Dispose()
+	{
+		if ( heap == 0 ) return;
+		var released = heap;
+		heap = 0;
+		device.Defer( () => ObjC.Release( released ) );
+	}
 }
 
 /// <summary>What the pipeline statistics query counts, for the work between its begin and end.</summary>

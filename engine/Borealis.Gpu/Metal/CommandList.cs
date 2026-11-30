@@ -436,17 +436,37 @@ public sealed unsafe partial class CommandList
 	public void EndNative() { }
 
 	//
-	// Timestamps and pipeline statistics: not available on Metal, so nothing is written
+	// Timestamps (a counter heap each write goes into) and pipeline statistics (not available on Metal, so nothing is counted)
 	//
 
-	/// <summary>Reset timestamps before writing them again (outside rendering).</summary>
+	const nint PreciseGranularity = 1;
+
+	/// <summary>Reset timestamps before writing them again (outside rendering): they're overwritten, so there's nothing to do.</summary>
 	public void ResetTimestamps( TimestampQueries queries, int first, int count ) => OutsideRendering();
 
-	/// <summary>Write timestamp <paramref name="index"/> once the work before it has passed <paramref name="stage"/>: nothing is written.</summary>
+	/// <summary>
+	/// Write timestamp <paramref name="index"/> once the work before it has passed <paramref name="stage"/>: in a rendering scope
+	/// after its vertex or fragment work, else on the compute encoder after the dispatches and copies before it.
+	/// </summary>
 	public void WriteTimestamp( TimestampQueries queries, int index, PipelineStage stage = PipelineStage.AllCommands )
 	{
 		Recording();
-		if ( !rendering ) Act();
+		if ( (uint)index >= (uint)queries.Count ) throw new ArgumentOutOfRangeException( nameof( index ) );
+
+		if ( rendering )
+		{
+			var renderEncoder = EnsureRenderEncoder();
+			var after = stage == PipelineStage.TopOfPipe ? MTLBarrier.StageVertex : MTLBarrier.StageFragment;
+			ObjC.SendFast( renderEncoder, RenderSel.writeTimestamp_afterStage_intoHeap_atIndex_, PreciseGranularity, after, queries.Heap, index );
+		}
+		else
+		{
+			Act();
+			EndEncoder();
+			ObjC.Send( commandBuffer, Sel.writeTimestampIntoHeap_atIndex_, queries.Heap, index );
+		}
+
+		queries.Note( index, this );
 	}
 
 	/// <summary>Reset pipeline statistics queries before counting into them again (outside rendering).</summary>

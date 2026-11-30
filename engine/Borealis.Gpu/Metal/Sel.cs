@@ -6,6 +6,8 @@ namespace Borealis.Gpu.Metal;
 /// </summary>
 internal static class Sel
 {
+	public static readonly nint GPUEndTime = ObjC.Selector( "GPUEndTime" );
+	public static readonly nint GPUStartTime = ObjC.Selector( "GPUStartTime" );
 	public static readonly nint UTF8String = ObjC.Selector( "UTF8String" );
 	public static readonly nint addAllocation_ = ObjC.Selector( "addAllocation:" );
 	public static readonly nint addFeedbackHandler_ = ObjC.Selector( "addFeedbackHandler:" );
@@ -16,6 +18,7 @@ internal static class Sel
 	public static readonly nint barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_ = ObjC.Selector( "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:" );
 	public static readonly nint barrierAfterQueueStages_beforeStages_visibilityOptions_ = ObjC.Selector( "barrierAfterQueueStages:beforeStages:visibilityOptions:" );
 	public static readonly nint beginCommandBufferWithAllocator_ = ObjC.Selector( "beginCommandBufferWithAllocator:" );
+	public static readonly nint bytes = ObjC.Selector( "bytes" );
 	public static readonly nint colorAttachments = ObjC.Selector( "colorAttachments" );
 	public static readonly nint commit = ObjC.Selector( "commit" );
 	public static readonly nint commit_count_options_ = ObjC.Selector( "commit:count:options:" );
@@ -35,6 +38,7 @@ internal static class Sel
 	public static readonly nint gpuResourceID = ObjC.Selector( "gpuResourceID" );
 	public static readonly nint height = ObjC.Selector( "height" );
 	public static readonly nint init = ObjC.Selector( "init" );
+	public static readonly nint invalidateCounterRange_ = ObjC.Selector( "invalidateCounterRange:" );
 	public static readonly nint layouts = ObjC.Selector( "layouts" );
 	public static readonly nint length = ObjC.Selector( "length" );
 	public static readonly nint localizedDescription = ObjC.Selector( "localizedDescription" );
@@ -44,6 +48,7 @@ internal static class Sel
 	public static readonly nint newCommandAllocator = ObjC.Selector( "newCommandAllocator" );
 	public static readonly nint newCommandBuffer = ObjC.Selector( "newCommandBuffer" );
 	public static readonly nint newComputePipelineStateWithFunction_error_ = ObjC.Selector( "newComputePipelineStateWithFunction:error:" );
+	public static readonly nint newCounterHeapWithDescriptor_error_ = ObjC.Selector( "newCounterHeapWithDescriptor:error:" );
 	public static readonly nint newDepthStencilStateWithDescriptor_ = ObjC.Selector( "newDepthStencilStateWithDescriptor:" );
 	public static readonly nint newFunctionWithName_ = ObjC.Selector( "newFunctionWithName:" );
 	public static readonly nint newFunctionWithName_constantValues_error_ = ObjC.Selector( "newFunctionWithName:constantValues:error:" );
@@ -70,6 +75,7 @@ internal static class Sel
 	public static readonly nint renderCommandEncoderWithDescriptor_ = ObjC.Selector( "renderCommandEncoderWithDescriptor:" );
 	public static readonly nint reset = ObjC.Selector( "reset" );
 	public static readonly nint residencySet = ObjC.Selector( "residencySet" );
+	public static readonly nint resolveCounterRange_ = ObjC.Selector( "resolveCounterRange:" );
 	public static readonly nint respondsToSelector_ = ObjC.Selector( "respondsToSelector:" );
 	public static readonly nint setAddress_atIndex_ = ObjC.Selector( "setAddress:atIndex:" );
 	public static readonly nint setAllowsNextDrawableTimeout_ = ObjC.Selector( "setAllowsNextDrawableTimeout:" );
@@ -87,6 +93,7 @@ internal static class Sel
 	public static readonly nint setClearStencil_ = ObjC.Selector( "setClearStencil:" );
 	public static readonly nint setCompareFunction_ = ObjC.Selector( "setCompareFunction:" );
 	public static readonly nint setConstantValue_type_atIndex_ = ObjC.Selector( "setConstantValue:type:atIndex:" );
+	public static readonly nint setCount_ = ObjC.Selector( "setCount:" );
 	public static readonly nint setDepthAttachmentPixelFormat_ = ObjC.Selector( "setDepthAttachmentPixelFormat:" );
 	public static readonly nint setDepthCompareFunction_ = ObjC.Selector( "setDepthCompareFunction:" );
 	public static readonly nint setDepthFailureOperation_ = ObjC.Selector( "setDepthFailureOperation:" );
@@ -154,6 +161,7 @@ internal static class Sel
 	public static readonly nint setTextureType_ = ObjC.Selector( "setTextureType:" );
 	public static readonly nint setTexture_ = ObjC.Selector( "setTexture:" );
 	public static readonly nint setTexture_atIndex_ = ObjC.Selector( "setTexture:atIndex:" );
+	public static readonly nint setType_ = ObjC.Selector( "setType:" );
 	public static readonly nint setUsage_ = ObjC.Selector( "setUsage:" );
 	public static readonly nint setVertexFunction_ = ObjC.Selector( "setVertexFunction:" );
 	public static readonly nint setViewport_ = ObjC.Selector( "setViewport:" );
@@ -171,5 +179,6 @@ internal static class Sel
 	public static readonly nint vertexDescriptor = ObjC.Selector( "vertexDescriptor" );
 	public static readonly nint waitForDrawable_ = ObjC.Selector( "waitForDrawable:" );
 	public static readonly nint waitUntilSignaledValue_timeoutMS_ = ObjC.Selector( "waitUntilSignaledValue:timeoutMS:" );
+	public static readonly nint writeTimestampIntoHeap_atIndex_ = ObjC.Selector( "writeTimestampIntoHeap:atIndex:" );
 	public static readonly nint width = ObjC.Selector( "width" );
 }

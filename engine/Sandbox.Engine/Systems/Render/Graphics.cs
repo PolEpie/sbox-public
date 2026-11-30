@@ -113,7 +113,7 @@ public static partial class Graphics
 	static BorealisGpuRenderBackend _borealisGpu;
 
 	/// <summary>"Metal" when the frame is drawn through Borealis.Gpu's Metal backend (its adapter's API is "Metal"; Vulkan's is a version number), else null.</summary>
-	internal static string NativeGpuApiName => _borealisGpu?.Device.Adapter.ApiVersion == "Metal" ? "Metal" : null;
+	internal static string NativeGpuApiName => _borealisGpu?.Device.Adapter.ApiVersion?.StartsWith( "Metal" ) == true ? "Metal" : null;
 
 	/// <summary>The compiled content the process's Borealis.Gpu device reads, or null without one.</summary>
 	internal static Borealis.Source2.ContentFiles BorealisGpuContent => _borealisGpu?.Services.Content;

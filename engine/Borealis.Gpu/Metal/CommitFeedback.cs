@@ -71,12 +71,16 @@ internal static unsafe class CommitFeedback
 		try
 		{
 			var error = ObjC.Send( feedback, Sel.error );
-			if ( error == 0 ) return;
-
 			Device device;
 			lock ( devices )
 			{
 				if ( !devices.TryGetValue( *(long*)(block + 32), out var weak ) || !weak.TryGetTarget( out device ) ) return;
+			}
+
+			if ( error == 0 )
+			{
+				device.NoteGpuInterval( ObjC.SendDouble( feedback, Sel.GPUStartTime ), ObjC.SendDouble( feedback, Sel.GPUEndTime ) );
+				return;
 			}
 
 			device.MarkLost( $"A command buffer finished with an error: {ObjC.Describe( error )}", byDriver: true );

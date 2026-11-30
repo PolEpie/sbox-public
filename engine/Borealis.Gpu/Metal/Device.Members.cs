@@ -46,11 +46,44 @@ public sealed unsafe partial class Device
 	/// <summary>Seconds the GPU may take to finish what a wait is for before the device is taken as lost.</summary>
 	public double HangSeconds { get; set; } = 20;
 
+	bool driverLost;
+
+	/// <summary>Whether the device was lost to a host timeout, not an error the driver reported: what was submitted may still be running.</summary>
+	internal bool IsHung => IsLost && !driverLost;
+
+	//
+	// GPU time: what the queue spent running command buffers, from Metal's commit feedback
+	//
+
+	readonly object gpuBusyLock = new();
+	double gpuBusySeconds, gpuBusyEnd;
+
+	/// <summary>
+	/// Seconds the GPU has spent running work since the device was made: the time between each finished command buffer's start
+	/// and end, overlaps counted once. Take the difference over a run of frames to see whether the GPU or the CPU limits them.
+	/// </summary>
+	public double GpuBusySeconds
+	{
+		get { lock ( gpuBusyLock ) return gpuBusySeconds; }
+	}
+
+	internal void NoteGpuInterval( double start, double end )
+	{
+		if ( end <= start ) return;
+		lock ( gpuBusyLock )
+		{
+			if ( end <= gpuBusyEnd ) return;
+			gpuBusySeconds += end - Math.Max( start, gpuBusyEnd );
+			gpuBusyEnd = end;
+		}
+	}
+
 	const double SlowWaitSeconds = 5;
 
 	internal void MarkLost( string reason, bool byDriver = false )
 	{
 		if ( Interlocked.Exchange( ref lost, 1 ) != 0 ) return;
+		driverLost = byDriver;
 
 		string report;
 		try { report = DescribeRecentSubmissions(); }

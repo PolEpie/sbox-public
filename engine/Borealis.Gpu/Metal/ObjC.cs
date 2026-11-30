@@ -130,6 +130,7 @@ internal static unsafe class ObjC
 	public static nint Send( nint o, nint s, MTLScissorRect a ) => ((delegate* unmanaged<nint, nint, MTLScissorRect, nint>)send)( o, s, a );
 	public static nint Send( nint o, nint s, MTLClearColor a ) => ((delegate* unmanaged<nint, nint, MTLClearColor, nint>)send)( o, s, a );
 	public static nint Send( nint o, nint s, CGSize a ) => ((delegate* unmanaged<nint, nint, CGSize, nint>)send)( o, s, a );
+	public static nint Send( nint o, nint s, NSRange a ) => ((delegate* unmanaged<nint, nint, NSRange, nint>)send)( o, s, a );
 	public static nint Send( nint o, nint s, NSRange a, nint b ) => ((delegate* unmanaged<nint, nint, NSRange, nint, nint>)send)( o, s, a, b );
 
 	/// <summary>The Y of a call returning a <c>CGSize</c> (<c>drawableSize</c>).</summary>
