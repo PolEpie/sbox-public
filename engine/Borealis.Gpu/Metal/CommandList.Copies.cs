@@ -346,7 +346,7 @@ public sealed unsafe partial class CommandList
 		// The shader samples a single 2D level and slice of the source, through a view released once the list completes.
 		var view = ObjC.Send( src.Image, Sel.newTextureViewWithPixelFormat_textureType_levels_slices_, src.Format, (nint)MTLTextureType.Type2D,
 			new NSRange( sourceMip, 1 ), new NSRange( sourceLayer, 1 ) );
-		device.Defer( () => ObjC.Release( view ) );
+		device.DestroyViewLater( view );
 
 		var samples = Math.Max( 1, dst.Info.Samples );
 		var pipeline = depth

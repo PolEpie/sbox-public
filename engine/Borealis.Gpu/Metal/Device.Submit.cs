@@ -576,15 +576,18 @@ namespace Borealis.Gpu
 		}
 
 		// The last lists submitted, for what was in flight when the device is lost (DescribeRecentSubmissions)
-		readonly (ulong Value, string Name, int HeldBefore, long Ticks)[] recentSubmissions = new (ulong, string, int, long)[1024];
+		readonly (ulong Value, string Name, int HeldBefore, long Ticks, long Detail)[] recentSubmissions = new (ulong, string, int, long, long)[1024];
 		int recentNext;
 
-		/// <summary>Note something that isn't a submission among them (an acquire, a present, a frame starting), for loss reports.</summary>
+		/// <summary>
+		/// Note something that isn't a submission among them (an acquire, a present, a frame starting), for loss reports.
+		/// <paramref name="what"/> is a constant, so nothing is made each frame: it's joined with <paramref name="detail"/> in the report.
+		/// </summary>
 		internal void RememberEvent( string what, long detail )
 		{
 			lock ( recentSubmissions )
 			{
-				recentSubmissions[recentNext] = (graphicsQueue.Submitted, $"{what} {detail}", -2, Stopwatch.GetTimestamp());
+				recentSubmissions[recentNext] = (graphicsQueue.Submitted, what, -2, Stopwatch.GetTimestamp(), detail);
 				recentNext = (recentNext + 1) % recentSubmissions.Length;
 			}
 		}
@@ -593,7 +596,7 @@ namespace Borealis.Gpu
 		{
 			lock ( recentSubmissions )
 			{
-				recentSubmissions[recentNext] = (value, list.Name, heldBefore, Stopwatch.GetTimestamp());
+				recentSubmissions[recentNext] = (value, list.Name, heldBefore, Stopwatch.GetTimestamp(), 0);
 				recentNext = (recentNext + 1) % recentSubmissions.Length;
 				list.SubmitOrder = ++submitOrder;
 				Tally( list );
@@ -671,12 +674,12 @@ namespace Borealis.Gpu
 				var completed = graphicsQueue.CompletedSeen;
 				for ( int i = 0; i < recentSubmissions.Length; i++ )
 				{
-					var (value, name, held, ticks) = recentSubmissions[(recentNext + i) % recentSubmissions.Length];
+					var (value, name, held, ticks, detail) = recentSubmissions[(recentNext + i) % recentSubmissions.Length];
 					if ( name is null && value == 0 ) continue;
 					if ( i < recentSubmissions.Length - 48 && value + 4 <= completed ) continue;
 					if ( held == -2 )
 					{
-						text.Append( $"\n  {name}, after {value} ({Stopwatch.GetElapsedTime( ticks, now ).TotalMilliseconds:F0} ms ago)" );
+						text.Append( $"\n  {name} {detail}, after {value} ({Stopwatch.GetElapsedTime( ticks, now ).TotalMilliseconds:F0} ms ago)" );
 						continue;
 					}
 

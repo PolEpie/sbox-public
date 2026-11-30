@@ -26,9 +26,11 @@ public sealed unsafe partial class CommandList
 	readonly byte[] pushConstants = new byte[ShaderAbi.PushConstantSize];
 
 	// Transient sets written in this list, found by a hash of their layout and bindings: the same bindings again bind the
-	// earlier one rather than write another
+	// earlier one rather than write another. What each holds is kept in one array the list reuses.
 	readonly Dictionary<int, int> writtenByContent = new();
-	readonly List<WrittenSet> written = new();
+	(ulong Address, BindingLayoutHandle Layout, int Start, int Count)[] writtenList = new (ulong, BindingLayoutHandle, int, int)[64];
+	Binding[] writtenStore = new Binding[512];
+	int writtenListCount, writtenStoreUsed;
 
 	/// <summary>Transient sets written since the list began, for tests.</summary>
 	internal int TransientSetsWritten { get; private set; }
@@ -36,7 +38,22 @@ public sealed unsafe partial class CommandList
 	/// <summary>The view set the draws that follow bind (<see cref="SetViewSet"/>); the device's default until one is set.</summary>
 	internal ulong BoundViewSet => viewSet == device.DefaultViewSet ? 0 : viewSet.Index | ((ulong)viewSet.Generation << 32);
 
-	readonly record struct WrittenSet( ulong Address, BindingLayoutHandle Layout, Binding[] Bindings );
+	void ForgetWrittenSets()
+	{
+		writtenByContent.Clear();
+		writtenListCount = writtenStoreUsed = 0;
+	}
+
+	/// <summary>Keep a set written in this list and what it holds, for <see cref="writtenByContent"/>; its index.</summary>
+	int Remember( ulong address, BindingLayoutHandle layout, ReadOnlySpan<Binding> bindings )
+	{
+		if ( writtenListCount == writtenList.Length ) Array.Resize( ref writtenList, writtenList.Length * 2 );
+		if ( writtenStoreUsed + bindings.Length > writtenStore.Length ) Array.Resize( ref writtenStore, Math.Max( writtenStore.Length * 2, writtenStoreUsed + bindings.Length ) );
+		bindings.CopyTo( writtenStore.AsSpan( writtenStoreUsed ) );
+		writtenList[writtenListCount] = (address, layout, writtenStoreUsed, bindings.Length);
+		writtenStoreUsed += bindings.Length;
+		return writtenListCount++;
+	}
 
 	void ResetBindings()
 	{
@@ -45,16 +62,14 @@ public sealed unsafe partial class CommandList
 		Array.Clear( setAddress );
 		Array.Clear( dynamicCounts );
 		viewSet = device.DefaultViewSet;
-		written.Clear();
-		writtenByContent.Clear();
+		ForgetWrittenSets();
 		TransientSetsWritten = 0;
 	}
 
 	void RecycleBindings()
 	{
 		// The upload pages these sets lived in are reused once the list is recycled
-		written.Clear();
-		writtenByContent.Clear();
+		ForgetWrittenSets();
 	}
 
 	void ForgetBindingState()
@@ -75,8 +90,8 @@ public sealed unsafe partial class CommandList
 		var hash = device.ReusesTransientSets ? ContentHash( layout, bindings ) : 0;
 		if ( device.ReusesTransientSets && writtenByContent.TryGetValue( hash, out var at ) )
 		{
-			var earlier = written[at];
-			if ( earlier.Layout == layout && Same( earlier.Bindings, bindings ) )
+			var earlier = writtenList[at];
+			if ( earlier.Layout == layout && Same( writtenStore.AsSpan( earlier.Start, earlier.Count ), bindings ) )
 			{
 				Bind( set, earlier.Address, default );
 				return;
@@ -92,11 +107,7 @@ public sealed unsafe partial class CommandList
 		}
 
 		TransientSetsWritten++;
-		if ( device.ReusesTransientSets )
-		{
-			writtenByContent[hash] = written.Count;
-			written.Add( new WrittenSet( allocation.Address, layout, bindings.ToArray() ) );
-		}
+		if ( device.ReusesTransientSets ) writtenByContent[hash] = Remember( allocation.Address, layout, bindings );
 
 		Bind( set, allocation.Address, default );
 	}

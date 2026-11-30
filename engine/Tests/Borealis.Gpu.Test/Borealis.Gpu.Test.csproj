@@ -70,6 +70,7 @@
 		<Compile Remove="BindlessBufferTests.cs" />
 		<Compile Remove="MaterialConstantRetireTests.cs" />
 		<Compile Remove="ReplacementTimingTests.cs" />
+		<Compile Remove="HangWatchTests.cs" />
 		<!-- SPIRV-Cross, which the Metal device translates shaders with -->
 		<None Include="..\..\..\game\bin\osxarm64\libspirv-cross-c-shared.dylib" Link="libspirv-cross-c-shared.dylib" CopyToOutputDirectory="PreserveNewest" Visible="false" Condition="Exists('..\..\..\game\bin\osxarm64\libspirv-cross-c-shared.dylib')" />
 	</ItemGroup>

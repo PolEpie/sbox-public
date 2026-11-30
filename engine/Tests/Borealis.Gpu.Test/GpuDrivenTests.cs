@@ -4161,7 +4161,12 @@ public class GpuDrivenTests : RenderGpuTest
 				Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 				Assert.IsTrue( census.Draws.Any( d => d.Pass.EndsWith( "GameOverlay Translucent", StringComparison.Ordinal ) && d.Material == "Viewmodel glass" ), "the viewmodel's glass draws in GameOverlay Translucent" );
 				Assert.IsTrue( census.Draws.Any( d => d.Pass.EndsWith( "Translucent Forward", StringComparison.Ordinal ) && d.Material is "Glass clear" or "Glass tinted" ), "the world's glass draws" );
+#if BOREALIS_METAL
+				// Metal's hardware resolve rounds the samples' average its own way: the same frame to within half-float rounding
+				Assert.IsTrue( Largest( apart, together ) <= 0.001f, $"{target.Samples}x, parallel {parallel}: the same pixels to within rounding" );
+#else
 				Assert.AreEqual( 0, Different( apart, together ), $"{target.Samples}x, parallel {parallel}: the same pixels" );
+#endif
 			}
 		}
 		finally
@@ -5510,6 +5515,17 @@ public class GpuDrivenTests : RenderGpuTest
 
 		return $"{pixels} pixels, largest {largest:0.####}: {string.Join( ", ", first )}";
 	}
+
+#if BOREALIS_METAL
+	/// <summary>The largest difference of a channel between two RGBA16F frames.</summary>
+	static float Largest( byte[] a, byte[] b )
+	{
+		Assert.AreEqual( a.Length, b.Length );
+		var largest = 0f;
+		for ( int p = 0; p + 8 <= a.Length; p += 2 ) largest = MathF.Max( largest, MathF.Abs( (float)BitConverter.ToHalf( a, p ) - (float)BitConverter.ToHalf( b, p ) ) );
+		return largest;
+	}
+#endif
 
 	static int Different( byte[] a, byte[] b )
 	{

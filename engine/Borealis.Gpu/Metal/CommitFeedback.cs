@@ -21,6 +21,8 @@ internal static unsafe class CommitFeedback
 
 	static readonly nint globalBlockClass = NativeLibrary.GetExport( NativeLibrary.Load( "/usr/lib/libSystem.B.dylib" ), "_NSConcreteGlobalBlock" );
 
+	static readonly nint OptionsClass = ObjC.Class( "MTL4CommitOptions" );
+
 	static readonly Dictionary<long, WeakReference<Device>> devices = new();
 	static long nextId;
 
@@ -52,7 +54,7 @@ internal static unsafe class CommitFeedback
 	/// </summary>
 	public static nint NewOptions( nint block )
 	{
-		var options = ObjC.New( ObjC.Class( "MTL4CommitOptions" ) );
+		var options = ObjC.New( OptionsClass );
 		ObjC.Send( options, Sel.addFeedbackHandler_, block );
 		return options;
 	}

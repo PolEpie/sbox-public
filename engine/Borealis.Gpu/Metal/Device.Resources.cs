@@ -901,7 +901,7 @@ namespace Borealis.Gpu
 			ObjC.Release( record.View );
 		}
 
-		void DestroyViewLater( nint view ) => Defer( new Garbage( new ViewRecord { View = view }, imageViewOnly: true ) );
+		internal void DestroyViewLater( nint view ) => Defer( new Garbage( new ViewRecord { View = view }, imageViewOnly: true ) );
 
 		/// <summary>Destroy a sampler once the GPU is done with it.</summary>
 		public void Destroy( SamplerHandle sampler )
