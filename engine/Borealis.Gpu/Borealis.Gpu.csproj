@@ -44,6 +44,10 @@
     <Compile Remove="Counters\Gpa.cs" />
     <Compile Remove="Counters\GpuCounters.cs" />
     <Compile Remove="Device.cs" />
+    <Compile Remove="Device.AllocationFailures.cs" />
+    <Compile Remove="Device.CrashContext.cs" />
+    <Compile Remove="Device.CrashReport.cs" />
+    <Compile Remove="Device.ForcedFault.cs" />
     <Compile Remove="Device.AddressBindings.cs" />
     <Compile Remove="Device.BindingSets.cs" />
     <Compile Remove="Device.Counters.cs" />

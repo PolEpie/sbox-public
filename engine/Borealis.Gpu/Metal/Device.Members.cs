@@ -189,14 +189,14 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Throw for a dispatch of a negative count or more groups than the device allows (65535 in each dimension): either keeps
-	/// the GPU busy until the device is lost.
+	/// Throw for a dispatch of a negative count, which Metal would read as billions of groups. Metal has no 65535 limit on the
+	/// groups of a dispatch as Vulkan devices may (a 1D grid of millions of groups is ordinary), so a count of any size goes
+	/// through: a bake that dispatches one group per 64 luxels needs 65536 of them from 4.2 million luxels.
 	/// </summary>
 	internal void CheckGroupCounts( int x, int y, int z )
 	{
-		const int Max = 65535;
-		if ( x < 0 || y < 0 || z < 0 || x > Max || y > Max || z > Max )
-			throw new ArgumentOutOfRangeException( nameof( x ), $"A dispatch of {x} x {y} x {z} groups is outside the device's range ({Max} x {Max} x {Max})" );
+		if ( x < 0 || y < 0 || z < 0 )
+			throw new ArgumentOutOfRangeException( nameof( x ), $"A dispatch of {x} x {y} x {z} groups has a negative count" );
 	}
 
 	//
@@ -243,21 +243,114 @@ public sealed unsafe partial class Device
 	readonly HashSet<TextureViewHandle> movedViews = new();
 	readonly List<nint> oldViews = new();
 
-	/// <summary>Make every view of a moved or replaced texture again over its new image, keeping its handle and bindless slots.</summary>
-	void RemakeViews()
+	// Textures about to take another handle's image (a replacement's new image), and the views of them made over that image
+	// before anything is swapped
+	readonly Dictionary<TextureHandle, TextureHandle> takingImageOf = new();
+	readonly List<(uint Index, uint Generation, nint View)> viewsAhead = new();
+
+	/// <summary>Called before each view is made ahead (<see cref="MakeViewsAhead"/>) with how many are made so far, for the tests to make one fail.</summary>
+	internal Action<int> MakingViewForTests { get; set; }
+
+	/// <summary>
+	/// Make every view of a texture in <see cref="takingImageOf"/> over the image it's taking, before anything is swapped:
+	/// one that can't be made destroys those made and throws, with nothing changed.
+	/// </summary>
+	void MakeViewsAhead()
 	{
-		var limit = Views.Limit;
-		for ( uint index = 1; index < limit; index++ )
+		if ( takingImageOf.Count == 0 ) return;
+		try
 		{
-			ref var view = ref Views.At( index, out var generation );
-			if ( view.View == 0 || !movedTextures.Contains( view.Texture ) ) continue;
+			var limit = Views.Limit;
+			for ( uint index = 1; index < limit; index++ )
+			{
+				ref var view = ref Views.At( index, out var generation );
+				if ( view.View == 0 || !takingImageOf.TryGetValue( view.Texture, out var source ) ) continue;
+				MakingViewForTests?.Invoke( viewsAhead.Count );
+				viewsAhead.Add( (index, generation, MakeViewOf( Get( source ), view.Info, out _ )) );
+			}
+		}
+		catch
+		{
+			DestroyViewsAhead();
+			throw;
+		}
+	}
+
+	/// <summary>Destroy the views made ahead that didn't go in: nothing ever named them.</summary>
+	void DestroyViewsAhead()
+	{
+		foreach ( var (_, _, made) in viewsAhead ) DestroyViewLater( made );
+		viewsAhead.Clear();
+	}
+
+	/// <summary>
+	/// Once the textures have swapped: each view made ahead takes its view's place, keeping its handle and bindless slots;
+	/// the view it replaces goes once the frame is done.
+	/// </summary>
+	void PutViewsIn()
+	{
+		foreach ( var (index, generation, made) in viewsAhead )
+		{
+			ref var view = ref Views.At( index, out var now );
+			if ( now != generation || view.View == 0 || !movedTextures.Contains( view.Texture ) )
+			{
+				// Its texture didn't swap (destroyed meanwhile): nothing names the view made for it
+				DestroyViewLater( made );
+				continue;
+			}
 
 			oldViews.Add( view.View );
-			view.View = MakeViewOf( Get( view.Texture ), view.Info, out _ );
+			view.View = made;
 			if ( view.BindlessIndex >= 0 ) Bindless.SetTexture( view.BindlessIndex, view.View, view.View );
 			if ( view.StorageIndex >= 0 ) Bindless.SetStorage( view.StorageIndex, view.View );
 			movedViews.Add( new TextureViewHandle( index, generation ) );
 		}
+
+		viewsAhead.Clear();
+	}
+
+	// The thread frames begin on, for the breadcrumbs of a loss report
+	int frameThread;
+
+	/// <summary>The device-local bytes of an allocation: a buffer or texture in private memory (not a mapped one).</summary>
+	internal static long VideoBytes( in Borealis.Gpu.Memory.Allocation memory ) => memory.Mapped == 0 ? (long)memory.Size : 0;
+
+	/// <summary>Whether a blit can write <paramref name="format"/>: Metal blits by drawing, so any colour target format.</summary>
+	public bool SupportsBlitInto( Format format ) => Supports( format, TextureUsage.ColorTarget );
+
+	/// <summary>A buffer's raw bindless slot, one a shader can name in 10 bits: every slot here is (1024 of them).</summary>
+	public int EncodableBindlessIndex( BufferHandle buffer ) => BindlessIndex( buffer );
+
+	/// <summary>
+	/// A graphics pipeline made on the builder threads for a draw that may want it later: draws with it are skipped until
+	/// <see cref="IsReady"/>. Metal's builders take what they're given in order, so <paramref name="order"/> is only a hint.
+	/// </summary>
+	public PipelineHandle CreateGraphicsPipelineAhead( in GraphicsPipelineInfo info, int order = 0 )
+	{
+		CheckSets( info.Sets );
+		return Defer( info );
+	}
+
+	long peakDeviceLocal;
+
+	/// <summary>The most device memory in use so far, as seen at frame starts and when asked.</summary>
+	public long PeakDeviceLocalUsed
+	{
+		get
+		{
+			NotePeakDeviceLocal();
+			return Volatile.Read( ref peakDeviceLocal );
+		}
+	}
+
+	/// <summary>Start <see cref="PeakDeviceLocalUsed"/> again from the use now.</summary>
+	public void ResetPeakDeviceLocal() => Volatile.Write( ref peakDeviceLocal, Volatile.Read( ref allocatedBytes ) );
+
+	void NotePeakDeviceLocal()
+	{
+		var now = Volatile.Read( ref allocatedBytes );
+		long seen;
+		while ( (seen = Volatile.Read( ref peakDeviceLocal )) < now && Interlocked.CompareExchange( ref peakDeviceLocal, now, seen ) != seen ) { }
 	}
 
 	/// <summary>Empty memory blocks being drained into others: Metal places memory itself, so there are none.</summary>

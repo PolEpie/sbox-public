@@ -82,6 +82,7 @@ public sealed unsafe partial class Device : IDisposable
 		if ( !SpirvCross.IsAvailable ) throw new GpuException( "SPIRV-Cross (libspirv-cross-c-shared.dylib) wasn't found; the Metal device needs it to translate shaders" );
 
 		message = options.Message;
+		crashReporter = options.CrashReporter;
 		FramesInFlight = Math.Clamp( options.FramesInFlight, 1, 4 );
 		checkBarrierLayouts = options.Validation;
 		// Relaxed: the fast optimisations, but infinities and NaNs kept, which shaders test for (isnan) to clean their history

@@ -95,6 +95,9 @@ public sealed unsafe class SwapChain : IDisposable
 	/// <summary>Whether presents go through a thread of their own: they always do here, so this is only remembered.</summary>
 	public bool PresentOnThread { get; set; }
 
+	/// <summary>Whether the present thread hasn't taken up the last present handed to it yet.</summary>
+	public bool Presenting => requests.Count > 0;
+
 	/// <summary>Whether a present waits for its frame to be drawn: never here, a thread of the swap chain's does.</summary>
 	internal bool PresentWaitsForGpu => false;
 

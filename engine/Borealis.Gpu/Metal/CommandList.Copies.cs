@@ -394,13 +394,24 @@ public sealed unsafe partial class CommandList
 	/// <see cref="ImageLayout.CopySource"/> to <see cref="ImageLayout.CopyDestination"/>.
 	/// </summary>
 	public void ResolveTexture( TextureHandle source, TextureHandle destination, (int X, int Y, int Width, int Height)? sourceRegion = null )
+		=> Resolve( source, destination, sourceRegion, atSource: false );
+
+	/// <summary>
+	/// Resolve a rectangle of a multisampled colour texture into the same rectangle of a single-sampled one, from
+	/// <see cref="ImageLayout.CopySource"/> to <see cref="ImageLayout.CopyDestination"/>: the rest of the destination is left as it is.
+	/// </summary>
+	public void ResolveTextureRegion( TextureHandle source, TextureHandle destination, (int X, int Y, int Width, int Height) region )
+		=> Resolve( source, destination, region, atSource: true );
+
+	void Resolve( TextureHandle source, TextureHandle destination, (int X, int Y, int Width, int Height)? sourceRegion, bool atSource )
 	{
 		OutsideRendering();
 		using var pool = new AutoreleasePool();
 		ref var src = ref device.Get( source );
 		ref var dst = ref device.Get( destination );
 		var (x, y, width, height) = sourceRegion ?? (0, 0, src.Info.Width, src.Info.Height);
-		var whole = x == 0 && y == 0 && width == src.Info.Width && height == src.Info.Height;
+		var whole = x == 0 && y == 0 && width == src.Info.Width && height == src.Info.Height
+			&& (!atSource || (dst.Info.Width == src.Info.Width && dst.Info.Height == src.Info.Height));
 
 		// A resolve writes the whole attachment, so a part of one resolves into a scratch texture the size of the source
 		// and copies the rectangle across.
@@ -430,7 +441,7 @@ public sealed unsafe partial class CommandList
 		EndEncoder();
 
 		if ( whole ) return;
-		CopyTextureRegion( source: scratch, destination: destination, sourceX: x, sourceY: y, destinationX: 0, destinationY: 0, width: width, height: height );
+		CopyTextureRegion( source: scratch, destination: destination, sourceX: x, sourceY: y, destinationX: atSource ? x : 0, destinationY: atSource ? y : 0, width: width, height: height );
 		device.Destroy( scratch );
 	}
 
