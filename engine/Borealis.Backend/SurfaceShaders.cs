@@ -198,7 +198,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		var content = device.Content;
 		string path;
 		var compiledAlone = false;
-		if ( content.FindSource( name ) is { } found ) path = Path.GetFullPath( found );
+		if ( (content.FindSource( name ) ?? (ShaderAliases.AtRoot( name ) is { } atRoot ? content.FindSource( atRoot ) : null)) is { } found ) path = Path.GetFullPath( found );
 		else if ( content.FindSource( name + SlangOutput.Suffix ) is { } compiled ) (path, compiledAlone) = (Path.GetFullPath( compiled )[..^SlangOutput.Suffix.Length], true);
 		else return null;
 

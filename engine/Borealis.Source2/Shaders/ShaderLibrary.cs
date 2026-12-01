@@ -300,6 +300,8 @@ public sealed class ShaderLibrary : IDisposable
 	{
 		var failures = Files.ResolveFailures;
 		var look = LookUp( key, before );
+		// Nothing under shaders/: a shader at a root of the same name (ShaderAliases.AtRoot), which a mount may still shadow
+		if ( look.File is null && ShaderAliases.AtRoot( key ) is { } atRoot ) look = LookUp( atRoot, before ) with { MountDependent = true };
 		return Files.ResolveFailures != failures ? look with { Transient = true } : look;
 	}
 

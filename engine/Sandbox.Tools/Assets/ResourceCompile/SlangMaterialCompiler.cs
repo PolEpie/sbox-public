@@ -39,7 +39,10 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		}
 
 		var roots = Roots();
-		if ( (ModuleOnly( shader, roots ) ?? VfxSource( shader, roots )) is not var (modulePath, standsFor) )
+		// Nothing under shaders/: a shader at a root of the same name (a graph saved beside the game's other assets)
+		var found = ModuleOnly( shader, roots ) ?? VfxSource( shader, roots );
+		if ( found is null && ShaderAliases.AtRoot( shader ) is { } atRoot ) found = ModuleOnly( atRoot, roots ) ?? VfxSource( atRoot, roots );
+		if ( found is not var (modulePath, standsFor) )
 		{
 			Context.Fail( $"Cannot find the shader \"{shader}\" (a .shader source) in the game tree" );
 			return true;

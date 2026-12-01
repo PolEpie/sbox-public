@@ -603,6 +603,37 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// A shader named under shaders/ with nothing there is the one at a root of the same name (a shader graph saved beside
+	/// a game's other assets, whose material names it bare), which a mount may shadow; one under shaders/ comes first.
+	/// </summary>
+	[TestMethod]
+	public void AShaderAtARootIsFoundUnderItsShadersName()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-atroot-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		var unlit = VfxUnlit();
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "atroot_test.shader_c" ), unlit );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "atroot_both_test.shader_c" ), unlit );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "shaders", "atroot_both_test.shader_c" ), unlit );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+
+			var atRoot = backend.Shaders.Load( "shaders/atroot_test.shader", out var dependent );
+			Assert.IsNotNull( atRoot );
+			StringAssert.EndsWith( atRoot.Name.Replace( '\\', '/' ), $"{System.IO.Path.GetFileName( folder )}/atroot_test.shader_c" );
+			Assert.IsTrue( dependent, "a mount may bring the shader under shaders/" );
+			StringAssert.Contains( backend.Shaders.Load( "shaders/atroot_both_test.shader" ).Name.Replace( '\\', '/' ), "/shaders/atroot_both_test" );
+			Assert.IsNull( backend.Shaders.Load( "shaders/sub/atroot_test.shader" ), "only a shader directly under shaders/ is looked for at a root" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A shader found in a root under its own name isn't reloaded when a package mounts or a folder is added (they come after
 	/// the roots), nor when another shader's file is written; rewritten in place, it is.
 	/// </summary>

@@ -151,6 +151,18 @@ public static class ShaderAliases
 		return Names.TryGetValue( name, out var standsFor ) ? folder + standsFor + rest : shader;
 	}
 
+	/// <summary>
+	/// A shader directly in a <c>shaders</c> folder (<c>shaders/rock.shader</c>) as it's named at a content root
+	/// (<c>rock.shader</c>): a bare name is the one under <c>shaders/</c> first, then one at a root (a shader graph saved
+	/// beside a game's other assets). Null for any other path.
+	/// </summary>
+	public static string AtRoot( string shader )
+	{
+		var path = shader.Replace( '\\', '/' ).TrimStart( '/' );
+		const string Folder = "shaders/";
+		return path.Length > Folder.Length && path.StartsWith( Folder, StringComparison.OrdinalIgnoreCase ) && path.IndexOf( '/', Folder.Length ) < 0 ? path[Folder.Length..] : null;
+	}
+
 	static readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> movedBySpan = moved.GetAlternateLookup<ReadOnlySpan<char>>();
 
 	/// <summary>
