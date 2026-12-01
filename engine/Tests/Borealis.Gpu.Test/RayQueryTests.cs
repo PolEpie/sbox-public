@@ -86,6 +86,48 @@ public class RayQueryTests : GpuTest
 		"BQAGAAAAeAAAAHcAAABKAAAAPQAEADYAAAB5AAAAPwAAAEEABgBvAAAAegAAAGkAAABqAAAAeAAAAD4AAwB6AAAAeQAAAP0AAQA4" +
 		"AAEA";
 
+	// A second compute shader that starts a query with a different set of ray flags per invocation and writes back the flags it reads:
+	// #version 460
+	// #extension GL_EXT_ray_query : require
+	// #extension GL_EXT_ray_flags_primitive_culling : require
+	// layout(local_size_x = 8) in;
+	// layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+	// layout(set = 0, binding = 1) buffer Out { uint flags[]; } out_;
+	// void main() {
+	//    uint i = gl_GlobalInvocationID.x;
+	//    uint f = (i & 1u) == 0u ? (gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT | gl_RayFlagsCullNoOpaqueEXT)
+	//                            : (gl_RayFlagsOpaqueEXT | gl_RayFlagsSkipAABBEXT | gl_RayFlagsCullFrontFacingTrianglesEXT);
+	//    if (i >= 6u) f = gl_RayFlagsNoneEXT;
+	//    rayQueryEXT rq;
+	//    rayQueryInitializeEXT(rq, tlas, f, 0xFF, vec3(0.0, 0.25, -5.0), 0.001, vec3(0, 0, 1), 100.0);
+	//    while (rayQueryProceedEXT(rq)) { }
+	//    out_.flags[i] = rayQueryGetRayFlagsEXT(rq);
+	// }
+	const string RayFlagsSpirv =
+		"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";
+
 	// Per ray three float4s: (hit type, t, barycentric uv), (custom index, instance, primitive, geometry), (front, translation)
 	const int Floats = Rays * 12;
 
@@ -145,11 +187,11 @@ public class RayQueryTests : GpuTest
 		Device.CreateAccelerationStructure( new AccelerationStructureInfo { Type = type, Size = sizes.Size, Name = name } );
 
 	/// <summary>Trace the rays through <paramref name="tlas"/>, in a list that has already built what it needs.</summary>
-	float[] Trace( AccelerationStructureHandle tlas, Action<CommandList> before = null )
+	float[] Trace( AccelerationStructureHandle tlas, Action<CommandList> before = null, PipelineHandle? shader = null )
 	{
 		var list = Device.BeginCommandList( QueueType.Graphics, "Trace" );
 		before?.Invoke( list );
-		list.SetPipeline( pipeline );
+		list.SetPipeline( shader ?? pipeline );
 		list.SetBindings( 0, layout, [Binding.TopLevel( 0, tlas ), Binding.Storage( 1, results )] );
 		list.Dispatch( 1 );
 		list.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
@@ -261,6 +303,39 @@ public class RayQueryTests : GpuTest
 
 		// Now the triangle spans x from 0.25 to 1.75 at y = 0.25: the rays at 0.5, 1 and 1.5
 		ExpectHits( values, 3, 4, 5 );
+	}
+
+	/// <summary>
+	/// The flags a ray query was started with read back as they went in. Metal keeps them only as the intersection parameters
+	/// they became, so SPIRV-Cross (patched, SpirvCross.rayflags.patch) turns those back into flags.
+	/// </summary>
+	[TestMethod]
+	public void RayQueryReadsBackTheFlagsItStartedWith()
+	{
+		var vertices = Upload( [0f, 0, 0, -1, 0, 0, 1, 0, 0, 0, 1, 0], "Triangle vertices" );
+		var indices = Upload( MemoryMarshal.AsBytes<uint>( [1, 2, 3] ), "Triangle indices" );
+		AccelerationGeometry[] geometry = [Triangle( vertices, indices )];
+		var blasSizes = Device.GetAccelerationStructureSizes( geometry );
+		var blas = Make( AccelerationStructureType.BottomLevel, blasSizes, "Triangle" );
+		var instances = Instances( blas );
+		var tlasSizes = Device.GetAccelerationStructureSizes( instances.Length );
+		var tlas = Make( AccelerationStructureType.TopLevel, tlasSizes, "Scene" );
+		var blasScratch = Scratch( blasSizes.BuildScratchSize );
+		var tlasScratch = Scratch( tlasSizes.BuildScratchSize );
+		var flags = Device.CreateComputePipeline( new ComputePipelineInfo { Shader = Device.CreateShader( Convert.FromBase64String( RayFlagsSpirv ), "ray flags" ), Sets = [layout], Name = "Ray flags" } );
+
+		var values = Trace( tlas, list =>
+		{
+			list.BuildAccelerationStructure( blas, geometry, AccelerationBuildFlags.None, blasScratch );
+			Built( list );
+			list.BuildAccelerationStructure( tlas, instances, AccelerationBuildFlags.None, tlasScratch );
+			Built( list );
+		}, flags );
+
+		// Even rays: terminate on first hit (4), cull back faces (16), cull non-opaque (128). Odd: opaque (1), cull front faces (32), skip AABBs (512).
+		// The last two: none.
+		var read = MemoryMarshal.Cast<float, uint>( values.AsSpan( 0, Rays ) ).ToArray();
+		CollectionAssert.AreEqual( new uint[] { 148, 545, 148, 545, 148, 545, 0, 0 }, read );
 	}
 
 	[TestMethod]

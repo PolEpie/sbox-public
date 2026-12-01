@@ -1,0 +1,67 @@
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index f528ec12..dbf41164 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -8208,6 +8208,37 @@ void CompilerMSL::emit_custom_functions()
+ 			statement("");
+ 			break;
+ 
++		case SPVFuncImplRayQueryGetRayFlags:
++			// MSL has no accessor for the flags a query was started with, but it keeps the intersection params they were
++			// turned into (spvMakeIntersectionParams). RayFlagsSkipClosestHitShaderKHRMask has no MSL equivalent, so it reads back as 0.
++			statement("template<typename Q>");
++			statement("uint spvRayQueryGetRayFlags(const thread Q &q)");
++			begin_scope();
++			statement("intersection_params ip = q.get_intersection_params();");
++			statement("uint flags = 0;");
++			statement("if (ip.get_forced_opacity() == forced_opacity::opaque)");
++			statement("    flags |= ", RayFlagsOpaqueKHRMask, ";");
++			statement("if (ip.get_forced_opacity() == forced_opacity::non_opaque)");
++			statement("    flags |= ", RayFlagsNoOpaqueKHRMask, ";");
++			statement("if (ip.should_accept_any_intersection())");
++			statement("    flags |= ", RayFlagsTerminateOnFirstHitKHRMask, ";");
++			statement("if (ip.get_triangle_cull_mode() == triangle_cull_mode::back)");
++			statement("    flags |= ", RayFlagsCullBackFacingTrianglesKHRMask, ";");
++			statement("if (ip.get_triangle_cull_mode() == triangle_cull_mode::front)");
++			statement("    flags |= ", RayFlagsCullFrontFacingTrianglesKHRMask, ";");
++			statement("if (ip.get_opacity_cull_mode() == opacity_cull_mode::opaque)");
++			statement("    flags |= ", RayFlagsCullOpaqueKHRMask, ";");
++			statement("if (ip.get_opacity_cull_mode() == opacity_cull_mode::non_opaque)");
++			statement("    flags |= ", RayFlagsCullNoOpaqueKHRMask, ";");
++			statement("if (ip.get_geometry_cull_mode() == geometry_cull_mode::triangle)");
++			statement("    flags |= ", RayFlagsSkipTrianglesKHRMask, ";");
++			statement("if (ip.get_geometry_cull_mode() == geometry_cull_mode::bounding_box)");
++			statement("    flags |= ", RayFlagsSkipAABBsKHRMask, ";");
++			statement("return flags;");
++			end_scope();
++			statement("");
++			break;
++
+ 		case SPVFuncImplVariableDescriptor:
+ 			statement("template<typename T>");
+ 			statement("struct spvDescriptor");
+@@ -10576,6 +10607,12 @@ void CompilerMSL::emit_instruction(const Instruction &instruction)
+ 		MSL_RAY_QUERY_GET_OP2(IntersectionWorldToObject, world_to_object_transform);
+ 		MSL_RAY_QUERY_IS_OP2(IntersectionFrontFace, triangle_front_facing);
+ 
++	case OpRayQueryGetRayFlagsKHR:
++		flush_variable_declaration(ops[2]);
++		add_spv_func_and_recompile(SPVFuncImplRayQueryGetRayFlags);
++		emit_op(ops[0], ops[1], join("spvRayQueryGetRayFlags(", to_expression(ops[2]), ")"), false);
++		break;
++
+ 	case OpRayQueryGetIntersectionTypeKHR:
+ 		flush_variable_declaration(ops[2]);
+ 		if (MSL_RAY_QUERY_IS_CANDIDATE)
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 9bfd3ed9..4f6da795 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -907,6 +907,7 @@ protected:
+ 		SPVFuncImplConvertYCbCrBT2020,
+ 		SPVFuncImplDynamicImageSampler,
+ 		SPVFuncImplRayQueryIntersectionParams,
++		SPVFuncImplRayQueryGetRayFlags,
+ 		SPVFuncImplVariableDescriptor,
+ 		SPVFuncImplVariableSizedDescriptor,
+ 		SPVFuncImplVariableDescriptorArray,

@@ -24,6 +24,9 @@
 !*.surface
 !*.vtex
 
+# SPIRV-Cross patches the Metal backend's dylib is built with
+!engine/Borealis.Gpu/Metal/SpirvCross.*.patch
+
 # Shader files
 !*.shader
 !*.fxc

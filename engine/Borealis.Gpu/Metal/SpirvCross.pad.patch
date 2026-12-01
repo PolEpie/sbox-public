@@ -1,0 +1,56 @@
+diff --git a/spirv_cross_c.cpp b/spirv_cross_c.cpp
+index 1604385e..2cf662e6 100644
+--- a/spirv_cross_c.cpp
++++ b/spirv_cross_c.cpp
+@@ -668,6 +668,10 @@ spvc_result spvc_compiler_options_set_uint(spvc_compiler_options options, spvc_c
+ 		options->msl.force_active_argument_buffer_resources = value != 0;
+ 		break;
+ 
++	case SPVC_COMPILER_OPTION_MSL_PAD_ARGUMENT_BUFFER_RESOURCES:
++		options->msl.pad_argument_buffer_resources = value != 0;
++		break;
++
+ 	case SPVC_COMPILER_OPTION_MSL_FORCE_NATIVE_ARRAYS:
+ 		options->msl.force_native_arrays = value != 0;
+ 		break;
+@@ -1399,6 +1403,7 @@ spvc_result spvc_compiler_msl_add_resource_binding_2(spvc_compiler compiler,
+ 	bind.msl_texture = binding->msl_texture;
+ 	bind.msl_sampler = binding->msl_sampler;
+ 	bind.count = binding->count;
++	bind.basetype = static_cast<SPIRType::BaseType>(binding->basetype);
+ 	msl.add_msl_resource_binding(bind);
+ 	return SPVC_SUCCESS;
+ #else
+@@ -2891,6 +2896,7 @@ void spvc_msl_resource_binding_init_2(spvc_msl_resource_binding_2 *binding)
+ 	binding->msl_sampler = binding_default.msl_sampler;
+ 	binding->stage = static_cast<SpvExecutionModel>(binding_default.stage);
+ 	binding->count = 0;
++	binding->basetype = 0;
+ #else
+ 	memset(binding, 0, sizeof(*binding));
+ #endif
+diff --git a/spirv_cross_c.h b/spirv_cross_c.h
+index 30f1c459..a52f1de6 100644
+--- a/spirv_cross_c.h
++++ b/spirv_cross_c.h
+@@ -403,6 +403,10 @@ typedef struct spvc_msl_resource_binding_2
+ 	unsigned msl_buffer;
+ 	unsigned msl_texture;
+ 	unsigned msl_sampler;
++
++	/* Borealis patch: SPIRType::BaseType, which argument buffer padding needs (buffers: UInt 8, textures: Image 16,
++	 * samplers: Sampler 18). */
++	unsigned basetype;
+ } spvc_msl_resource_binding_2;
+ 
+ /*
+@@ -746,6 +750,9 @@ typedef enum spvc_compiler_option
+ 	SPVC_COMPILER_OPTION_MSL_AGX_MANUAL_CUBE_GRAD_FIXUP = 88 | SPVC_COMPILER_OPTION_MSL_BIT,
+ 	SPVC_COMPILER_OPTION_MSL_FORCE_FRAGMENT_WITH_SIDE_EFFECTS_EXECUTION = 89 | SPVC_COMPILER_OPTION_MSL_BIT,
+ 
++	/* Borealis patch: CompilerMSL::Options::pad_argument_buffer_resources, which the C API doesn't expose. */
++	SPVC_COMPILER_OPTION_MSL_PAD_ARGUMENT_BUFFER_RESOURCES = 90 | SPVC_COMPILER_OPTION_MSL_BIT,
++
+ 	SPVC_COMPILER_OPTION_HLSL_USE_ENTRY_POINT_NAME = 90 | SPVC_COMPILER_OPTION_HLSL_BIT,
+ 	SPVC_COMPILER_OPTION_HLSL_PRESERVE_STRUCTURED_BUFFERS = 91 | SPVC_COMPILER_OPTION_HLSL_BIT,
+ 

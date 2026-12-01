@@ -8,7 +8,8 @@ namespace Borealis.Gpu.Metal;
 /// SPIRV-Cross's C API, loaded from <c>libspirv-cross-c-shared.dylib</c>: SPIR-V to Metal Shading Language. Built from
 /// SPIRV-Cross tag <c>vulkan-sdk-1.4.363.0</c>, commit <c>f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7</c>. Every name, struct
 /// layout and value is from <c>spirv_cross_c.h</c> and <c>spirv.h</c> of that tree, plus the one option SpirvCross.pad.patch adds
-/// (argument buffer padding): the dylib must be built with it. Only the calls <see cref="MslTranslator"/> makes are bound.
+/// (argument buffer padding) and the ray query flags read back by SpirvCross.rayflags.patch (MSL has no accessor, the call
+/// SPIRV-Cross emits for <c>OpRayQueryGetRayFlagsKHR</c> doesn't compile): the dylib must be built with both. Only the calls <see cref="MslTranslator"/> makes are bound.
 /// </summary>
 internal static unsafe class SpirvCross
 {
