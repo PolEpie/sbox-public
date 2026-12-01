@@ -366,4 +366,11 @@ public sealed class DeviceCapabilities
 
 	/// <summary>Whether a graphics pipeline can require 32-lane subgroups in its fragment stage.</summary>
 	public bool FragmentWave32 { get; init; }
+
+	/// <summary>
+	/// Whether acceleration structures can be made and built (<c>Device.CreateAccelerationStructure</c>,
+	/// <c>CommandList.BuildAccelerationStructure</c>) and bound (<see cref="BindingType.AccelerationStructure"/>), so shaders in
+	/// every stage can trace rays with ray queries. Only the Metal device has them so far.
+	/// </summary>
+	public bool RayQuery { get; init; }
 }

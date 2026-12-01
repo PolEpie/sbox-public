@@ -192,6 +192,12 @@ public enum BindingType
 	/// persistent set can point at constants that move every frame.
 	/// </summary>
 	UniformBufferDynamic,
+
+	/// <summary>
+	/// A top level acceleration structure (<c>Device.CreateAccelerationStructure</c>) a shader traces rays through
+	/// (<c>RaytracingAccelerationStructure</c>, <c>accelerationStructureEXT</c>).
+	/// </summary>
+	AccelerationStructure,
 }
 
 /// <summary>
@@ -512,6 +518,8 @@ public enum PipelineStage : ulong
 	AllCommands = 0x10000,
 	/// <summary>Vertex and every other pre-rasterisation shader.</summary>
 	PreRasterizationShaders = 0x4000000000,
+	/// <summary>Building, updating and copying acceleration structures.</summary>
+	AccelerationStructureBuild = 0x2000000,
 	/// <summary>Task shaders.</summary>
 	TaskShader = 0x80000,
 	/// <summary>Mesh shaders.</summary>
@@ -554,6 +562,10 @@ public enum MemoryAccess : ulong
 	HostRead = 0x2000,
 	/// <summary>CPU writes.</summary>
 	HostWrite = 0x4000,
+	/// <summary>Reading acceleration structures: ray queries, builds and copies from them.</summary>
+	AccelerationStructureRead = 0x200000,
+	/// <summary>Writing acceleration structures: builds, updates and copies into them.</summary>
+	AccelerationStructureWrite = 0x400000,
 	/// <summary>Any read.</summary>
 	MemoryRead = 0x8000,
 	/// <summary>Any write.</summary>

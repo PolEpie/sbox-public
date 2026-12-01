@@ -355,7 +355,7 @@ public sealed unsafe partial class CommandList
 		using var pool = new AutoreleasePool();
 		encoder = ObjC.Retain( ObjC.Send( commandBuffer, Sel.computeCommandEncoder ) );
 		encoderKind = EncoderKind.Compute;
-		ObjC.Send( encoder, Sel.barrierAfterQueueStages_beforeStages_visibilityOptions_, MTLBarrier.StageAll, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.VisibilityDevice );
+		ObjC.Send( encoder, Sel.barrierAfterQueueStages_beforeStages_visibilityOptions_, MTLBarrier.StageAll, device.ComputeStages, MTLBarrier.VisibilityDevice );
 		ObjC.Send( encoder, Sel.setArgumentTable_, argumentTable );
 		NewEncoder();
 		return encoder;
@@ -537,7 +537,7 @@ public sealed unsafe partial class CommandList
 	void EncoderBarrier()
 	{
 		if ( encoderKind != EncoderKind.Compute ) return;
-		ObjC.Send( encoder, Sel.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.StageDispatch | MTLBarrier.StageBlit, MTLBarrier.VisibilityDevice );
+		ObjC.Send( encoder, Sel.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_, device.ComputeStages, device.ComputeStages, MTLBarrier.VisibilityDevice );
 	}
 
 	void CountBarrier( ulong sourceStages )

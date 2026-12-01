@@ -133,6 +133,20 @@ internal static unsafe class ObjC
 	public static nint Send( nint o, nint s, NSRange a ) => ((delegate* unmanaged<nint, nint, NSRange, nint>)send)( o, s, a );
 	public static nint Send( nint o, nint s, NSRange a, nint b ) => ((delegate* unmanaged<nint, nint, NSRange, nint, nint>)send)( o, s, a, b );
 
+	public static nint Send( nint o, nint s, MTL4BufferRange a ) => ((delegate* unmanaged<nint, nint, MTL4BufferRange, nint>)send)( o, s, a );
+
+	/// <summary><c>accelerationStructureSizesWithDescriptor:</c>.</summary>
+	public static MTLAccelerationStructureSizes SendSizes( nint o, nint s, nint descriptor ) => ((delegate* unmanaged<nint, nint, nint, MTLAccelerationStructureSizes>)send)( o, s, descriptor );
+
+	/// <summary><c>buildAccelerationStructure:descriptor:scratchBuffer:</c>, on a compute encoder.</summary>
+	public static void SendBuild( nint o, nint s, nint structure, nint descriptor, MTL4BufferRange scratch ) => ((delegate* unmanaged<nint, nint, nint, nint, MTL4BufferRange, nint>)send)( o, s, structure, descriptor, scratch );
+
+	/// <summary><c>refitAccelerationStructure:descriptor:destination:scratchBuffer:</c>.</summary>
+	public static void SendRefit( nint o, nint s, nint source, nint descriptor, nint destination, MTL4BufferRange scratch ) => ((delegate* unmanaged<nint, nint, nint, nint, nint, MTL4BufferRange, nint>)send)( o, s, source, descriptor, destination, scratch );
+
+	/// <summary><c>writeCompactedAccelerationStructureSize:toBuffer:</c>.</summary>
+	public static void SendWriteCompactedSize( nint o, nint s, nint structure, MTL4BufferRange buffer ) => ((delegate* unmanaged<nint, nint, nint, MTL4BufferRange, nint>)send)( o, s, structure, buffer );
+
 	/// <summary>The Y of a call returning a <c>CGSize</c> (<c>drawableSize</c>).</summary>
 	public static CGSize SendSize( nint o, nint s ) => ((delegate* unmanaged<nint, nint, CGSize>)send)( o, s );
 

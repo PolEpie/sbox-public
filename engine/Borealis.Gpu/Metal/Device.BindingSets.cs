@@ -316,6 +316,14 @@ namespace Borealis.Gpu
 							break;
 						}
 
+					case BindingType.AccelerationStructure:
+						{
+							ref var structure = ref Get( binding.AccelerationStructure );
+							if ( structure.Type != AccelerationStructureType.TopLevel ) throw new ArgumentException( $"Binding {binding.Slot}: {structure.Name ?? "an acceleration structure"} isn't a top level structure" );
+							words[id] = structure.ResourceId;
+							break;
+						}
+
 					default:
 						words[id] = (ulong)ObjC.Send( Get( binding.Sampler ).Sampler, Sel.gpuResourceID );
 						break;

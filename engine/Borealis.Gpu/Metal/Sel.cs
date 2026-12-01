@@ -6,6 +6,35 @@ namespace Borealis.Gpu.Metal;
 /// </summary>
 internal static class Sel
 {
+	public static readonly nint accelerationStructureSizesWithDescriptor_ = ObjC.Selector( "accelerationStructureSizesWithDescriptor:" );
+	public static readonly nint arrayWithObjects_count_ = ObjC.Selector( "arrayWithObjects:count:" );
+	public static readonly nint buildAccelerationStructure_descriptor_scratchBuffer_ = ObjC.Selector( "buildAccelerationStructure:descriptor:scratchBuffer:" );
+	public static readonly nint copyAccelerationStructure_toAccelerationStructure_ = ObjC.Selector( "copyAccelerationStructure:toAccelerationStructure:" );
+	public static readonly nint copyAndCompactAccelerationStructure_toAccelerationStructure_ = ObjC.Selector( "copyAndCompactAccelerationStructure:toAccelerationStructure:" );
+	public static readonly nint newAccelerationStructureWithSize_ = ObjC.Selector( "newAccelerationStructureWithSize:" );
+	public static readonly nint refitAccelerationStructure_descriptor_destination_scratchBuffer_ = ObjC.Selector( "refitAccelerationStructure:descriptor:destination:scratchBuffer:" );
+	public static readonly nint setAllowDuplicateIntersectionFunctionInvocation_ = ObjC.Selector( "setAllowDuplicateIntersectionFunctionInvocation:" );
+	public static readonly nint setBoundingBoxBuffer_ = ObjC.Selector( "setBoundingBoxBuffer:" );
+	public static readonly nint setBoundingBoxCount_ = ObjC.Selector( "setBoundingBoxCount:" );
+	public static readonly nint setBoundingBoxStride_ = ObjC.Selector( "setBoundingBoxStride:" );
+	public static readonly nint setGeometryDescriptors_ = ObjC.Selector( "setGeometryDescriptors:" );
+	public static readonly nint setIndexBuffer_ = ObjC.Selector( "setIndexBuffer:" );
+	public static readonly nint setIndexType_ = ObjC.Selector( "setIndexType:" );
+	public static readonly nint setInstanceCount_ = ObjC.Selector( "setInstanceCount:" );
+	public static readonly nint setInstanceDescriptorBuffer_ = ObjC.Selector( "setInstanceDescriptorBuffer:" );
+	public static readonly nint setInstanceDescriptorStride_ = ObjC.Selector( "setInstanceDescriptorStride:" );
+	public static readonly nint setInstanceDescriptorType_ = ObjC.Selector( "setInstanceDescriptorType:" );
+	public static readonly nint setInstanceTransformationMatrixLayout_ = ObjC.Selector( "setInstanceTransformationMatrixLayout:" );
+	public static readonly nint setOpaque_ = ObjC.Selector( "setOpaque:" );
+	public static readonly nint setTransformationMatrixBuffer_ = ObjC.Selector( "setTransformationMatrixBuffer:" );
+	public static readonly nint setTransformationMatrixLayout_ = ObjC.Selector( "setTransformationMatrixLayout:" );
+	public static readonly nint setTriangleCount_ = ObjC.Selector( "setTriangleCount:" );
+	public static readonly nint setVertexBuffer_ = ObjC.Selector( "setVertexBuffer:" );
+	public static readonly nint setVertexFormat_ = ObjC.Selector( "setVertexFormat:" );
+	public static readonly nint setVertexStride_ = ObjC.Selector( "setVertexStride:" );
+	public static readonly nint supportsRaytracing = ObjC.Selector( "supportsRaytracing" );
+	public static readonly nint supportsRaytracingFromRender = ObjC.Selector( "supportsRaytracingFromRender" );
+	public static readonly nint writeCompactedAccelerationStructureSize_toBuffer_ = ObjC.Selector( "writeCompactedAccelerationStructureSize:toBuffer:" );
 	public static readonly nint GPUEndTime = ObjC.Selector( "GPUEndTime" );
 	public static readonly nint GPUStartTime = ObjC.Selector( "GPUStartTime" );
 	public static readonly nint UTF8String = ObjC.Selector( "UTF8String" );

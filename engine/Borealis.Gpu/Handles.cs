@@ -55,6 +55,16 @@ public readonly record struct BindingLayoutHandle( uint Index, uint Generation )
 }
 
 /// <summary>
+/// A bottom or top level acceleration structure the <see cref="Device"/> owns (<c>Device.CreateAccelerationStructure</c>).
+/// Default is none.
+/// </summary>
+public readonly record struct AccelerationStructureHandle( uint Index, uint Generation )
+{
+	/// <summary>Whether this names an acceleration structure (it may since have been destroyed).</summary>
+	public bool IsValid => Generation != 0;
+}
+
+/// <summary>
 /// A graphics or compute pipeline. Default is none.
 /// </summary>
 public readonly record struct PipelineHandle( uint Index, uint Generation )

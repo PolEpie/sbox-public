@@ -960,6 +960,7 @@ namespace Borealis.Gpu
 				if ( !record.External ) FreeTexture( record );
 			}
 
+			DestroyAccelerationStructures();
 			foreach ( var record in Buffers.All() )
 			{
 				MakeNonResident( record.Buffer );

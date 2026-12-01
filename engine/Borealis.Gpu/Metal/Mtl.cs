@@ -70,6 +70,33 @@ internal struct CGRect
 	public double X, Y, Width, Height;
 }
 
+/// <summary>An <c>MTL4BufferRange</c> (MTL4BufferRange.h): a GPU address and the bytes from there.</summary>
+[StructLayout( LayoutKind.Sequential )]
+internal struct MTL4BufferRange( ulong address, ulong length )
+{
+	public ulong Address = address, Length = length;
+}
+
+/// <summary>An <c>MTLAccelerationStructureSizes</c> (MTLDevice.h).</summary>
+[StructLayout( LayoutKind.Sequential )]
+internal struct MTLAccelerationStructureSizes
+{
+	public nint AccelerationStructureSize, BuildScratchBufferSize, RefitScratchBufferSize;
+}
+
+/// <summary>
+/// An <c>MTLIndirectAccelerationStructureInstanceDescriptor</c> (MTLAccelerationStructure.h): what a top level build reads for each
+/// instance, the structure it instances named by its resource ID.
+/// </summary>
+[StructLayout( LayoutKind.Sequential )]
+internal struct MTLIndirectInstanceDescriptor
+{
+	/// <summary>The transform as an <c>MTLPackedFloat4x3</c>: four columns of three floats.</summary>
+	public float C0X, C0Y, C0Z, C1X, C1Y, C1Z, C2X, C2Y, C2Z, C3X, C3Y, C3Z;
+	public uint Options, Mask, IntersectionFunctionTableOffset, UserId;
+	public ulong AccelerationStructureId;
+}
+
 /// <summary>An <c>NSOperatingSystemVersion</c> (NSProcessInfo.h).</summary>
 [StructLayout( LayoutKind.Sequential )]
 internal struct NSOperatingSystemVersion
@@ -202,7 +229,7 @@ internal static class MTLLibrary
 /// </summary>
 internal static class MTLBarrier
 {
-	public const nint StageVertex = 1, StageFragment = 2, StageDispatch = 1 << 27, StageBlit = 1 << 28;
+	public const nint StageVertex = 1, StageFragment = 2, StageDispatch = 1 << 27, StageBlit = 1 << 28, StageAccelerationStructure = 1 << 29;
 	public static readonly nint StageAll = nint.MaxValue;
 	public const nint VisibilityDevice = 1;
 
@@ -240,4 +267,16 @@ internal static class MTLDataType
 internal static class MTLBlitOption
 {
 	public const nint None = 0, DepthFromDepthStencil = 1 << 0, StencilFromDepthStencil = 1 << 1;
+}
+
+/// <summary>
+/// MTLAccelerationStructure.h: <c>MTLAccelerationStructureUsage</c>, <c>MTLMatrixLayout</c> and
+/// <c>MTLAccelerationStructureInstanceDescriptorType</c>; MTLAccelerationStructureInstanceOptions are the bits
+/// <see cref="AccelerationInstanceFlags"/> already has.
+/// </summary>
+internal static class MTLAccelerationStructure
+{
+	public const nint UsageRefit = 1, UsagePreferFastBuild = 2, UsagePreferFastIntersection = 16;
+	public const nint MatrixColumnMajor = 0, MatrixRowMajor = 1;
+	public const nint InstanceDescriptorTypeIndirect = 3;
 }

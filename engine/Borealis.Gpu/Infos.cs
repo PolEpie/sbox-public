@@ -440,6 +440,9 @@ public struct Binding
 	/// <summary>A sampler, for sampler bindings.</summary>
 	public SamplerHandle Sampler;
 
+	/// <summary>A top level acceleration structure, for <see cref="BindingType.AccelerationStructure"/> bindings.</summary>
+	public AccelerationStructureHandle AccelerationStructure;
+
 	/// <summary>
 	/// The layout a texture is in while it's read through this binding; <see cref="ImageLayout.Undefined"/> for the usual
 	/// one (<see cref="ImageLayout.ShaderRead"/> sampled, <see cref="ImageLayout.General"/> for storage).
@@ -467,10 +470,13 @@ public struct Binding
 	/// <summary>A sampler.</summary>
 	public static Binding SamplerState( int slot, SamplerHandle sampler ) => new() { Slot = slot, Type = BindingType.Sampler, Sampler = sampler };
 
+	/// <summary>A top level acceleration structure rays are traced through.</summary>
+	public static Binding TopLevel( int slot, AccelerationStructureHandle accelerationStructure ) => new() { Slot = slot, Type = BindingType.AccelerationStructure, AccelerationStructure = accelerationStructure };
+
 	/// <summary>Whether it binds the same as <paramref name="other"/>, field for field.</summary>
 	internal readonly bool Same( in Binding other ) => Slot == other.Slot && ArrayElement == other.ArrayElement && Type == other.Type
 		&& Buffer == other.Buffer && Offset == other.Offset && Size == other.Size && Texture == other.Texture && View == other.View
-		&& Srgb == other.Srgb && Sampler == other.Sampler && Layout == other.Layout;
+		&& Srgb == other.Srgb && Sampler == other.Sampler && AccelerationStructure == other.AccelerationStructure && Layout == other.Layout;
 }
 
 /// <summary>

@@ -124,6 +124,7 @@ public sealed unsafe partial class Device : IDisposable
 				if ( ObjC.Send( Mtl, Sel.supportsTextureSampleCount_, samples ) != 0 ) sampleCounts |= samples;
 			}
 
+			var rayQuery = SupportsRayQuery();
 			Capabilities = new DeviceCapabilities
 			{
 				AsyncCompute = false,
@@ -149,6 +150,7 @@ public sealed unsafe partial class Device : IDisposable
 				PipelineLibraries = false,
 				VertexWaveOps = false,
 				FragmentWave32 = false,
+				RayQuery = rayQuery,
 			};
 
 			// Resources are made untracked and kept resident through one residency set on the queue
@@ -167,6 +169,7 @@ public sealed unsafe partial class Device : IDisposable
 			CreateFrames();
 			CreateDefaultViewSet();
 			CreateBindlessDefaults();
+			if ( rayQuery ) CreateAccelerationDefaults();
 		}
 		catch
 		{
