@@ -119,6 +119,9 @@ namespace Editor
 		{
 			NativeInit( _nativeWindow );
 
+			if ( OperatingSystem.IsMacOS() )
+				CocoaTitleBar.Install();
+
 			var isMainWindow = this is EditorMainWindow;
 			var titleBar = new TitleBar( this, isMainWindow );
 			titleBar.SetTitleBarWidgets( _nativeWindow );
