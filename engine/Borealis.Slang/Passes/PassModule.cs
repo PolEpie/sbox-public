@@ -903,7 +903,7 @@ public sealed partial class PassModule
 	[GeneratedRegex( @"^\s*Feature\(\s*(?<name>\w+)\s*,\s*(?<range>\d+\s*\.\.\s*\d+)" )]
 	private static partial Regex FeatureLine();
 
-	[GeneratedRegex( @"^\s*RenderState\(\s*(?<state>\w+)\s*,\s*(?<value>.*?)\s*\)\s*;" )]
+	[GeneratedRegex( @"^\s*RenderState\(\s*(?<state>\w+)\s*,\s*(?<value>[^;]*?)\s*\)\s*(?:;|//|$)" )]
 	private static partial Regex RenderStateLine();
 
 	[GeneratedRegex( @"^\s*GpuDrivenVariant\(\s*(?<condition>.*?)\s*\)\s*;" )]

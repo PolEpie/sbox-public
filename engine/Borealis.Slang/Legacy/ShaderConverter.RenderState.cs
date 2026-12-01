@@ -15,7 +15,7 @@ public static partial class ShaderConverter
 	/// <summary>The render state of a shader's text: the struct's attributes and each feature's rule, in feature order.</summary>
 	public sealed record RenderStates( string Attributes, IReadOnlyList<(string Feature, string Rule)> Rules, IReadOnlyList<string> Notes );
 
-	[GeneratedRegex( @"^\s*RenderState\(\s*(\w+)\s*,\s*(.+?)\s*\)\s*;", RegexOptions.Multiline )]
+	[GeneratedRegex( @"^\s*RenderState\(\s*(\w+)\s*,\s*([^;\r\n]+?)\s*\)[ \t]*(?:;|//|\r?$)", RegexOptions.Multiline )]
 	private static partial Regex RenderStateLine();
 
 	/// <summary>
