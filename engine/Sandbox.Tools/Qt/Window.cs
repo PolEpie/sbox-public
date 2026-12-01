@@ -152,8 +152,8 @@ namespace Editor
 			{
 				if ( IsDialog ) return;
 
-				if ( value ) _mainWindow.setWindowFlags( DialogWindowFlags );
-				else _mainWindow.setWindowFlags( _mainWindow.windowFlags() & ~(DialogWindowFlags) );
+				if ( value ) WindowFlags = DialogWindowFlags;
+				else WindowFlags &= ~DialogWindowFlags;
 			}
 
 			get => _mainWindow.windowFlags().Contains( DialogWindowFlags );
@@ -163,8 +163,8 @@ namespace Editor
 		{
 			set
 			{
-				if ( value ) _mainWindow.setWindowFlags( WindowFlags.Customized | WindowFlags.CloseButton );
-				else _mainWindow.setWindowFlags( _mainWindow.windowFlags() & ~WindowFlags.CloseButton );
+				if ( value ) WindowFlags = WindowFlags.Customized | WindowFlags.CloseButton;
+				else WindowFlags &= ~WindowFlags.CloseButton;
 			}
 
 			get => _mainWindow.windowFlags().Contains( WindowFlags.CloseButton );
