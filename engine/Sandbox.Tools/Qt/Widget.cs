@@ -710,10 +710,23 @@ namespace Editor
 		public WindowFlags WindowFlags
 		{
 			get => _widget.windowFlags();
-			set => _widget.setWindowFlags( value );
+			set => _widget.setWindowFlags( OperatingSystem.IsMacOS() ? MacWindowFlags( value ) : value );
 		}
 
-		internal void SetWindowFlag( WindowFlags f, bool b ) => _widget.setWindowFlags( b ? (_widget.windowFlags() & f) : (_widget.windowFlags() & ~f) );
+		/// <summary>
+		/// Qt on macOS only lets a window that picks its own buttons resize if the maximize button is one of them; elsewhere
+		/// it resizes whatever buttons it has. Add the button so the window resizes there too. A fixed size still keeps it
+		/// from resizing, and Qt disables the button then. Tool windows resize either way.
+		/// </summary>
+		static WindowFlags MacWindowFlags( WindowFlags flags )
+		{
+			if ( !flags.Contains( WindowFlags.Customized ) || (flags & WindowFlags.WindowType_Mask) == WindowFlags.Tool )
+				return flags;
+
+			return flags | WindowFlags.MaximizeButton;
+		}
+
+		internal void SetWindowFlag( WindowFlags f, bool b ) => WindowFlags = b ? (WindowFlags & f) : (WindowFlags & ~f);
 		internal bool HasWindowFlag( WindowFlags f ) => _widget.windowFlags().Contains( f );
 
 		/// <summary>
