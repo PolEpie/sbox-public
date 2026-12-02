@@ -976,8 +976,13 @@ public sealed class GraphicsContext
 			attributes.Set( "InvTextureSize", 1f / width, 1f / height );
 			// GGX's 8x8 groups each write a 16x16 tile, so a thread stands for 2x2 texels of the mip
 			int threadsX = method == GgxMethod ? (width + 1) / 2 : width, threadsY = method == GgxMethod ? (height + 1) / 2 : height;
-			if ( !drawer.Dispatch( List, downsample, attributes, threadsX, threadsY, 1 ) ) throw new InvalidOperationException( $"{downsample.Name} didn't dispatch" );
-			if ( once ) continue;
+			// False while a worker still makes the variant (a cold load): the rest of the chain waits for a later frame
+			var dispatched = drawer.Dispatch( List, downsample, attributes, threadsX, threadsY, 1 );
+			if ( once )
+			{
+				if ( !dispatched ) break;
+				continue;
+			}
 
 			List.Barrier( new TextureBarrier
 			{
@@ -992,6 +997,7 @@ public sealed class GraphicsContext
 				MipCount = 1,
 				LayerCount = 1,
 			} );
+			if ( !dispatched ) break;
 		}
 
 		if ( !once )
@@ -1043,9 +1049,11 @@ public sealed class GraphicsContext
 			for ( int i = 1; i <= 6; i++ ) attributes.Set( MipNames[i], View( texture, source + Math.Min( i, mipCount ) ) );
 			attributes.Set( "SourceSize", width, height );
 			attributes.Set( "MipCount", mipCount );
-			if ( !drawer.Dispatch( List, spd, attributes, (width + 63) / 64 * 256, (height + 63) / 64, 1 ) ) throw new InvalidOperationException( $"{spd.Name} didn't dispatch" );
+			// False while a worker still makes the variant (a cold load): the rest of the chain waits for a later frame
+			var dispatched = drawer.Dispatch( List, spd, attributes, (width + 63) / 64 * 256, (height + 63) / 64, 1 );
 
 			List.Barrier( MipBarrier( texture, source, ImageLayout.ShaderRead, ImageLayout.General ) );
+			if ( !dispatched ) break;
 			source += mipCount;
 		}
 
@@ -1087,10 +1095,12 @@ public sealed class GraphicsContext
 			attributes.Set( "SourceSize", width, height );
 			attributes.Set( "MipCount", mipCount );
 			var (x, y) = SharedPasses.SpdDispatch( width, height );
-			if ( !drawer.Dispatch( List, spd, attributes, x, y, 1 ) ) throw new InvalidOperationException( $"{spd.Name} didn't dispatch" );
+			// False while a worker still makes the variant (a cold load): the chain is filled on a later frame
+			var dispatched = drawer.Dispatch( List, spd, attributes, x, y, 1 );
 
 			if ( !fused ) List.Barrier( MipBarrier( chain, source, ImageLayout.ShaderRead, ImageLayout.General ) );
 			MemoryBarrier();
+			if ( !dispatched ) break;
 			source += mipCount;
 			fused = false;
 		}
