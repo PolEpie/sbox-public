@@ -512,32 +512,33 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.Set( "SkyLeft", skyRotation * Vector3.Left );
 		attributes.Set( "SkyUp", skyRotation * Vector3.Up );
 
-		var frame = new System.Diagnostics.Stopwatch();
+		var slice = System.Diagnostics.Stopwatch.StartNew();
 
-		// The editor's own frame, which a heavy scene can take well past any fixed limit just to draw
-		var idle = double.MaxValue;
-		for ( int i = 0; i < 4; i++ )
-		{
-			frame.Restart();
-			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
-			idle = Math.Min( idle, frame.Elapsed.TotalMilliseconds );
-		}
-
-		// Luxels dispatched a frame: more while they add under 16ms to the editor's frame, fewer when they add more
-		var budget = 1 << 14;
+		// Luxels in one submission. A luxel's cost swings by orders of magnitude from one part of the scene to the next
+		// (cliffs, overlapping props), so a chunk sized on a light zone can take longer than Windows allows a GPU task
+		// (2s) once it lands in a heavy one. It starts small and follows what the last submission took
+		var chunk = 1 << 8;
 		var flushed = new uint[1];
 
-		// Ends a frame's dispatches. Reading a buffer back submits them and waits for the GPU to run them, so a frame's
-		// work is one short submission whether or not the editor is presenting. Left to the next render block they pile
-		// into one list, which the GPU can't get through before the device is taken as hung
-		async Task Pace()
+		// Ends a submission. Reading a buffer back submits the dispatches and waits for the GPU to run them, so each
+		// one is short whether or not the editor is presenting. Left to the next render block they pile into one list,
+		// which the GPU can't get through before the device is taken as hung
+		async Task Flush()
 		{
-			frame.Restart();
+			var started = System.Diagnostics.Stopwatch.GetTimestamp();
 			indexBuffer.GetData( flushed.AsSpan() );
+			var ms = System.Diagnostics.Stopwatch.GetElapsedTime( started ).TotalMilliseconds;
+
+			// Far below the limit, and back off at once: the next zone can cost many times this one
+			chunk = ms > 50 ? chunk >> 1 : ms < 25 ? chunk + Math.Max( 64, chunk >> 2 ) : chunk;
+			chunk = Math.Clamp( chunk, 1 << 6, 1 << 22 ) & ~63;
+
+			// The editor gets a frame in between
+			if ( slice.ElapsedMilliseconds < 16 ) return;
 
 			// Not Component.Task, which waits on scene time
 			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
-			budget = Math.Clamp( (int)(budget * (frame.Elapsed.TotalMilliseconds > idle + 16 ? 0.7f : 1.25f)), 1 << 12, 1 << 22 ) & ~63;
+			slice.Restart();
 		}
 
 		// Once, what's the same every pass. A luxel under another surface would bake black, or lit from its far side, and
@@ -549,11 +550,11 @@ public sealed partial class BakedLightmap : ISceneCompile
 		Report( "Preparing", 0 );
 		for ( int i = 0; i < placed.Length; )
 		{
-			var count = Math.Min( budget, placed.Length - i );
+			var count = Math.Min( chunk, placed.Length - i );
 			attributes.Set( "LuxelOffset", i );
 			shader.Dispatch( count, 1, 1 );
 			i += count;
-			await Pace();
+			await Flush();
 		}
 
 		// A luxel's lights never change from here, so their textures are made now, as the bytes they're saved as
@@ -589,8 +590,8 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		var previewed = System.Diagnostics.Stopwatch.StartNew();
 
-		// A traced luxel costs nothing like a prepared one, so the budget starts over
-		budget = 1 << 14;
+		// A traced luxel costs nothing like a prepared one, so the chunk starts over
+		chunk = 1 << 8;
 		int pass = 0, next = 0;
 
 		// What's traced so far into the textures, every luxel each time
@@ -619,30 +620,26 @@ public sealed partial class BakedLightmap : ISceneCompile
 		Report( "Tracing", 0 );
 		while ( pass < (int)Quality )
 		{
-			var previousPass = pass;
-			for ( var traced = 0; traced < budget && pass < (int)Quality; )
-			{
-				var count = Math.Min( budget - traced, placed.Length - next );
-				attributes.Set( "Pass", pass );
-				attributes.Set( "LuxelOffset", next );
-				shader.Dispatch( count, 1, 1 );
+			var count = Math.Min( chunk, placed.Length - next );
+			attributes.Set( "Pass", pass );
+			attributes.Set( "LuxelOffset", next );
+			shader.Dispatch( count, 1, 1 );
 
-				traced += count;
-				next += count;
-				if ( next < placed.Length ) continue;
+			next += count;
+			if ( next >= placed.Length )
+			{
 				next = 0;
 				pass++;
+				Report( $"Tracing · {pass:n0} of {(int)Quality:n0} passes", pass );
 			}
 
-			if ( pass != previousPass )
-				Report( $"Tracing · {pass:n0} of {(int)Quality:n0} passes", pass );
-
-			await Pace();
+			await Flush();
 
 			// Four times a second is live enough
 			if ( previewed.ElapsedMilliseconds < 250 ) continue;
 			previewed.Restart();
 			Resolve();
+			indexBuffer.GetData( flushed.AsSpan() );
 		}
 
 		if ( Denoise )
