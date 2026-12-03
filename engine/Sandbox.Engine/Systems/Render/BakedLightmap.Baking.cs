@@ -512,16 +512,48 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.Set( "SkyLeft", skyRotation * Vector3.Left );
 		attributes.Set( "SkyUp", skyRotation * Vector3.Up );
 
+		var frame = new System.Diagnostics.Stopwatch();
+
+		// The editor's own frame, which a heavy scene can take well past any fixed limit just to draw
+		var idle = double.MaxValue;
+		for ( int i = 0; i < 4; i++ )
+		{
+			frame.Restart();
+			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
+			idle = Math.Min( idle, frame.Elapsed.TotalMilliseconds );
+		}
+
+		// Luxels dispatched a frame: more while they add under 16ms to the editor's frame, fewer when they add more
+		var budget = 1 << 14;
+		var flushed = new uint[1];
+
+		// Ends a frame's dispatches. Reading a buffer back submits them and waits for the GPU to run them, so a frame's
+		// work is one short submission whether or not the editor is presenting. Left to the next render block they pile
+		// into one list, which the GPU can't get through before the device is taken as hung
+		async Task Pace()
+		{
+			frame.Restart();
+			indexBuffer.GetData( flushed.AsSpan() );
+
+			// Not Component.Task, which waits on scene time
+			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
+			budget = Math.Clamp( (int)(budget * (frame.Elapsed.TotalMilliseconds > idle + 16 ? 0.7f : 1.25f)), 1 << 12, 1 << 22 ) & ~63;
+		}
+
 		// Once, what's the same every pass. A luxel under another surface would bake black, or lit from its far side, and
 		// bleed out along the join, so it moves out to that surface's open side. Then where in each luxel it can be lit
 		// from, and the lights in its channels
 		attributes.SetCombo( "D_STAGE", 2 );
 		attributes.Set( "LuxelSize", luxelSize );
 
-		for ( int i = 0; i < placed.Length; i += 1 << 20 )
+		Report( "Preparing", 0 );
+		for ( int i = 0; i < placed.Length; )
 		{
+			var count = Math.Min( budget, placed.Length - i );
 			attributes.Set( "LuxelOffset", i );
-			shader.Dispatch( Math.Min( 1 << 20, placed.Length - i ), 1, 1 );
+			shader.Dispatch( count, 1, 1 );
+			i += count;
+			await Pace();
 		}
 
 		// A luxel's lights never change from here, so their textures are made now, as the bytes they're saved as
@@ -555,20 +587,10 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		attributes.SetCombo( "D_STAGE", 0 );
 
-		var frame = new System.Diagnostics.Stopwatch();
 		var previewed = System.Diagnostics.Stopwatch.StartNew();
 
-		// The editor's own frame, which a heavy scene can take well past any fixed limit just to draw
-		var idle = double.MaxValue;
-		for ( int i = 0; i < 4; i++ )
-		{
-			frame.Restart();
-			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
-			idle = Math.Min( idle, frame.Elapsed.TotalMilliseconds );
-		}
-
-		// Luxels traced a frame: more while tracing adds under 16ms to the editor's frame, fewer when it adds more
-		var budget = 1 << 14;
+		// A traced luxel costs nothing like a prepared one, so the budget starts over
+		budget = 1 << 14;
 		int pass = 0, next = 0;
 
 		// What's traced so far into the textures, every luxel each time
@@ -615,10 +637,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 			if ( pass != previousPass )
 				Report( $"Tracing · {pass:n0} of {(int)Quality:n0} passes", pass );
 
-			// Not Component.Task, which waits on scene time
-			frame.Restart();
-			await System.Threading.Tasks.Task.Delay( 1, cancel.Token );
-			budget = Math.Clamp( (int)(budget * (frame.Elapsed.TotalMilliseconds > idle + 16 ? 0.7f : 1.25f)), 1 << 12, 1 << 22 ) & ~63;
+			await Pace();
 
 			// Four times a second is live enough
 			if ( previewed.ElapsedMilliseconds < 250 ) continue;
