@@ -1016,6 +1016,45 @@ public class GraphicsContextTests : GpuTest
 	}
 
 	/// <summary>
+	/// A constant buffer the dispatch never fills binds zeros, so a shader stepping by one of its members never advances and
+	/// hangs the GPU. It's said once, naming the shader and buffer; it went unsaid before.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void AnUnfilledConstantBufferIsSaid()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-binding-checks-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "checked_bindings_test.shader" ), CheckedBindings );
+			using var compiling = new BackendDevice( Device );
+			compiling.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			compiling.Passes.UseOffline = false;
+			compiling.Content.Add( folder );
+			using var compute = new ShaderDrawer( compiling ) { CheckBindings = true };
+			var said = new List<string>();
+			compute.Checks.Report = said.Add;
+			var shader = compiling.Shaders.Load( "shaders/checked_bindings_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+
+			var attributes = new ShaderAttributes();
+			var variant = compute.Variant( shader, attributes );
+			compute.Checks.Check( variant, attributes );
+			compute.Checks.Check( variant, attributes );
+			Assert.AreEqual( 1, said.Count( s => s.Contains( "'Settings' is a constant buffer and was given nothing", StringComparison.Ordinal ) ), string.Join( "\n", said ) );
+
+			attributes.SetData( "Settings", new byte[32] );
+			compute.Checks.Check( variant, attributes );
+			Assert.AreEqual( 1, said.Count( s => s.Contains( "'Settings'", StringComparison.Ordinal ) ), "filled, nothing more: " + string.Join( "\n", said ) );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// Reflection says which bindless arrays a compute variant reaches, as only what its code uses is reflected: screen-space
 	/// reflections' intersect pass samples last frame's colour by bindless index, and its other textures are bound.
 	/// </summary>

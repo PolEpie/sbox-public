@@ -9,8 +9,8 @@ namespace Borealis.Backend;
 
 /// <summary>
 /// Checks draw and dispatch bindings against shader reflection in development builds. Reports each incorrect
-/// resource kind, view-owned attribute override, stride mismatch or constant buffer size or field offset mismatch
-/// once.
+/// resource kind, unfilled constant buffer, view-owned attribute override, stride mismatch or constant buffer size or
+/// field offset mismatch once.
 /// </summary>
 public sealed class BindingChecks
 {
@@ -95,7 +95,13 @@ public sealed class BindingChecks
 
 			// Cache by the inputs to each check so changing draw attributes can reuse earlier results.
 			var where = new Where( shader, resource.Set, resource.Binding, resource.Name );
-			if ( value is null ) continue;
+			if ( value is null )
+			{
+				// Nothing set binds a buffer of zeros: a loop step or divisor read from it can hang the GPU
+				if ( resource.Kind == ShaderResourceKind.ConstantBuffer && FirstTime( variant, i, CheckKind.Missing, 0 ) )
+					Say( $"{where} is a constant buffer and was given nothing: it reads zeros" );
+				continue;
+			}
 
 			if ( !Fits( resource.Kind, value ) )
 			{
@@ -138,7 +144,7 @@ public sealed class BindingChecks
 		public int ViewNames;
 	}
 
-	enum CheckKind { Fits, Stride, Constants }
+	enum CheckKind { Fits, Stride, Constants, Missing }
 
 	// Cache checks by variant, binding and the inputs that affect the diagnostic.
 	readonly HashSet<(ShaderVariant Variant, int Binding, CheckKind Kind, int Key, Type Type)> made = new();
