@@ -132,9 +132,14 @@ public partial class TerrainStorage : GameResource
 	/// <summary>
 	/// Records a change made in place, which the setters below don't see.
 	/// </summary>
-	public void MapsChanged()
+	public void MapsChanged() => MapsChanged( true );
+
+	/// <summary>
+	/// <paramref name="control"/> is whether the control map changed: only then does the overview have to be made again.
+	/// </summary>
+	internal void MapsChanged( bool control )
 	{
-		Maps.InvalidateOverview();
+		if ( control ) Maps.InvalidateOverview();
 		MapsRevision++;
 	}
 
@@ -160,6 +165,20 @@ public partial class TerrainStorage : GameResource
 	internal bool HasControlMap => Maps.SplatMapLength > 0;
 
 	internal long CountControlHoles() => Maps.CountSplatHoles();
+
+	/// <summary>
+	/// Writes a rectangle of the control map, inside it. A terrain still stored as tiles keeps only the tiles it touches
+	/// inflated. The overview follows, and the maps count as changed so the editor saves them.
+	/// </summary>
+	internal void WriteControlRegion( int x, int y, int width, int height, uint[] source, int sourceOffset, int sourceStride )
+	{
+		Maps.WriteSplatRegion( x, y, width, height, source, sourceOffset, sourceStride );
+		Maps.PatchControlOverview( Resolution, Terrain.ControlOverviewDecimation, x, y, width, height );
+		MapsRevision++;
+	}
+
+	/// <summary>Each material's share of the control map, 32 slots, holes counting for nothing.</summary>
+	internal double[] ControlCoverage() => Maps.SplatCoverage();
 
 	/// <summary>
 	/// The control map reduced to one texel per <paramref name="decimation"/>² block, for drawing ground whose tiles aren't loaded.
@@ -374,6 +393,87 @@ public partial class TerrainStorage : GameResource
 			int res = (int)MathF.Round( MathF.Sqrt( array.Length ) );
 			for ( int row = 0; row < height; row++ )
 				Array.Copy( array, (y + row) * res + x, destination, destinationOffset + row * destinationStride, width );
+		}
+
+		/// <summary>
+		/// Writes a rectangle of the control map, inside it, which a map still stored as tiles takes into the tiles it touches
+		/// and nothing else.
+		/// </summary>
+		public void WriteSplatRegion( int x, int y, int width, int height, uint[] source, int sourceOffset, int sourceStride )
+		{
+			EnsureLoaded();
+
+			TerrainTiledMap tiles;
+			uint[] array;
+			lock ( _arrayLock ) { tiles = _splatTiles; array = _splatMap; }
+
+			if ( tiles is not null )
+			{
+				tiles.WriteRegion( x, y, width, height, source, sourceOffset, sourceStride );
+				return;
+			}
+
+			int res = (int)MathF.Round( MathF.Sqrt( array.Length ) );
+			for ( int row = 0; row < height; row++ )
+				Array.Copy( source, sourceOffset + row * sourceStride, array, (y + row) * res + x, width );
+		}
+
+		/// <summary>
+		/// Brings the overview up to date with a rectangle of the control map that changed, block by block, instead of
+		/// making it again from the whole control map.
+		/// </summary>
+		public void PatchControlOverview( int resolution, int decimation, int x, int y, int width, int height )
+		{
+			var overview = GetControlOverview( resolution, decimation );
+			int n = resolution / decimation;
+			var block = new uint[decimation * decimation];
+
+			int lastX = Math.Min( n - 1, (x + width - 1) / decimation );
+			int lastY = Math.Min( n - 1, (y + height - 1) / decimation );
+			for ( int by = y / decimation; by <= lastY; by++ )
+			{
+				for ( int bx = x / decimation; bx <= lastX; bx++ )
+				{
+					ReadSplatRegion( bx * decimation, by * decimation, decimation, decimation, block, 0, decimation );
+					overview[by * n + bx] = TerrainControlOverview.Block( block, 0, decimation, decimation );
+				}
+			}
+		}
+
+		/// <summary>Each material's share of the control map, without inflating it when it's still stored as tiles.</summary>
+		public double[] SplatCoverage()
+		{
+			EnsureLoaded();
+
+			TerrainTiledMap tiles;
+			uint[] array;
+			lock ( _arrayLock ) { tiles = _splatTiles; array = _splatMap; }
+
+			double[] weights;
+			long texels;
+			if ( tiles is not null )
+			{
+				(weights, texels) = tiles.Coverage();
+			}
+			else
+			{
+				weights = new double[32];
+				texels = 0;
+				foreach ( var packed in array )
+				{
+					var m = new CompactTerrainMaterial( packed );
+					if ( m.IsHole ) continue;
+					texels++;
+					double blend = m.BlendFactor / 255.0;
+					weights[m.BaseTextureId] += 1 - blend;
+					weights[m.OverlayTextureId] += blend;
+				}
+			}
+
+			for ( int i = 0; i < weights.Length; i++ )
+				weights[i] = texels > 0 ? weights[i] / texels : 0;
+
+			return weights;
 		}
 
 		/// <summary>True while the control map is only the stored tiles, with no array inflated.</summary>

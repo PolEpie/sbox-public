@@ -1084,4 +1084,113 @@ public class TerrainComponentTest
 		Assert.IsTrue( tiled.ControlMapIsTiled, "Reading tiles doesn't inflate the control map" );
 		Assert.AreEqual( (long)source.Count( packed => new CompactTerrainMaterial( packed ).IsHole ), tiled.CountControlHoles(), "Holes are counted tile by tile" );
 	}
+
+	static uint[] PaintedControl( int res )
+	{
+		var control = new uint[res * res];
+		for ( int y = 0; y < res; y++ )
+			for ( int x = 0; x < res; x++ )
+				control[y * res + x] = new CompactTerrainMaterial( (byte)(((x / 40) + (y / 56)) % 6), (byte)(((x / 30) + 3) % 7), (byte)((x * 3 + y) % 256), (x + y) % 97 == 0 ).Packed;
+
+		return control;
+	}
+
+	/// <summary>
+	/// Writes into a tiled map land in the tiles they touch whatever the tile boundaries, stay readable before they're stored,
+	/// and survive more edited tiles than the map keeps inflated (the oldest are stored back mid edit).
+	/// </summary>
+	[TestMethod]
+	public void TiledMapEditsReadBackAndStore()
+	{
+		const int res = 1024;
+		var expected = PaintedControl( res );
+		var map = TerrainTiledMap.Encode( expected, 64 );
+		Assert.AreEqual( 256, map.TileCount );
+
+		// Ninety random rectangles over 256 tiles: more than the 32 tiles the map keeps edited
+		var random = new Random( 7 );
+		for ( int i = 0; i < 90; i++ )
+		{
+			int w = random.Next( 1, 200 ), h = random.Next( 1, 200 );
+			int x = random.Next( 0, res - w + 1 ), y = random.Next( 0, res - h + 1 );
+			var patch = new uint[w * h];
+			for ( int j = 0; j < patch.Length; j++ ) patch[j] = (uint)random.Next();
+
+			map.WriteRegion( x, y, w, h, patch, 0, w );
+			for ( int row = 0; row < h; row++ )
+				Array.Copy( patch, row * w, expected, (y + row) * res + x, w );
+		}
+
+		var seen = new uint[res * res];
+		map.ReadRegion( 0, 0, res, res, seen, 0, res );
+		CollectionAssert.AreEqual( expected, seen, "Edited tiles read back before they are stored" );
+
+		var stream = ByteStream.Create( map.SerializedLength );
+		map.Write( ref stream );
+		var reader = ByteStream.CreateReader( stream.ToArray() );
+		var stored = TerrainTiledMap.Read( ref reader );
+		stream.Dispose();
+		reader.Dispose();
+
+		CollectionAssert.AreEqual( expected, stored.Inflate<uint>(), "Saved tiles hold the edits" );
+
+		var (weights, texels) = stored.Coverage();
+		double expectedTexels = expected.Count( p => !new CompactTerrainMaterial( p ).IsHole );
+		Assert.AreEqual( expectedTexels, texels );
+		Assert.AreEqual( texels, weights.Sum(), texels * 1e-9, "Every texel's weights add up to one" );
+	}
+
+	/// <summary>
+	/// A terrain loaded from a tiled file takes control map writes without inflating its control map, keeps its overview in step
+	/// with them and saves them: reloaded, it holds what was written.
+	/// </summary>
+	[TestMethod]
+	public void TiledTerrainTakesControlWritesWithoutInflating()
+	{
+		const int res = 1024;
+		var expected = PaintedControl( res );
+
+		var array = new TerrainStorage();
+		array.SetResolution( res );
+		array.ControlMap = (uint[])expected.Clone();
+		var json = array.Serialize().ToJsonString();
+
+		var tiled = new TerrainStorage { BinaryData = array.BinaryData };
+		tiled.LoadFromJson( json );
+		Assert.IsTrue( tiled.ControlMapIsTiled );
+		_ = tiled.GetControlOverview( Terrain.ControlOverviewDecimation );
+
+		// A rectangle over four 512 tiles and the overview blocks along its edge
+		var patch = new uint[300 * 200];
+		for ( int i = 0; i < patch.Length; i++ ) patch[i] = new CompactTerrainMaterial( (byte)(i % 9), 4, (byte)(i % 200) ).Packed;
+
+		var revision = tiled.MapsRevision;
+		tiled.WriteControlRegion( 400, 450, 300, 200, patch, 0, 300 );
+		for ( int row = 0; row < 200; row++ )
+			Array.Copy( patch, row * 300, expected, (450 + row) * res + 400, 300 );
+
+		Assert.IsTrue( tiled.ControlMapIsTiled, "A control write doesn't inflate the control map" );
+		Assert.AreNotEqual( revision, tiled.MapsRevision, "A write counts as a change, so the editor saves it" );
+		CollectionAssert.AreEqual( TerrainControlOverview.Build( expected, res, Terrain.ControlOverviewDecimation ), tiled.GetControlOverview( Terrain.ControlOverviewDecimation ), "The overview follows the write" );
+
+		var tile = new uint[(Terrain.ControlTileSize + 2) * (Terrain.ControlTileSize + 2)];
+		Terrain.ReadControlTile( tiled, 1 * Terrain.ControlTilesPerSide( res ) + 1, tile );
+		Assert.AreEqual( expected[(Terrain.ControlTileSize - 1) * res + Terrain.ControlTileSize - 1], tile[0], "A streamed tile reads the written data" );
+
+		var resaved = tiled.Serialize().ToJsonString();
+		var reloaded = new TerrainStorage { BinaryData = tiled.BinaryData };
+		reloaded.LoadFromJson( resaved );
+		Assert.IsTrue( reloaded.ControlMapIsTiled );
+		CollectionAssert.AreEqual( expected, reloaded.ControlMap, "Saved terrain holds the written texels" );
+		CollectionAssert.AreEqual( TerrainControlOverview.Build( expected, res, Terrain.ControlOverviewDecimation ), reloaded.GetControlOverview( Terrain.ControlOverviewDecimation ), "The saved overview follows the write" );
+
+		// Coverage of a tiled map and of the array agree
+		var fresh = new TerrainStorage { BinaryData = tiled.BinaryData };
+		fresh.LoadFromJson( resaved );
+		var tiledCoverage = fresh.ControlCoverage();
+		Assert.IsTrue( fresh.ControlMapIsTiled );
+		var arrayCoverage = reloaded.ControlCoverage();
+		for ( int i = 0; i < 32; i++ )
+			Assert.AreEqual( arrayCoverage[i], tiledCoverage[i], 1e-9 );
+	}
 }

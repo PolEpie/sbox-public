@@ -231,20 +231,24 @@ public abstract class BaseBrushTool : EditorTool
 
 	protected virtual void OnPaint( Terrain terrain, TerrainPaintParameters paint )
 	{
-		// The control map is tiles that stream with the camera: nothing to paint into, this sculpt writes holes into it
-		if ( terrain.IsControlMapStreamed ) return;
-
 		int size = (int)Math.Floor( paint.BrushSettings.Size * 2.0f / terrain.Storage.TerrainSize * terrain.Storage.Resolution );
 		size = Math.Max( size, 1 );
 
 		var opacity = paint.BrushSettings.Opacity * (AllowBrushInvert && Gizmo.IsCtrlPressed ? -1.0f : 1.0f);
+
+		// The control map is tiles that stream with the camera: holes are written on the CPU, there is no texture for the shader
+		if ( terrain.IsControlMapStreamed && Mode == SculptMode.Hole )
+		{
+			PaintControlOnCpu( terrain, paint, size, opacity, HoleTexel );
+			return;
+		}
 
 		var cs = new ComputeShader( "terrain/cs_terrain_sculpt" );
 
 		cs.Attributes.SetComboEnum( "D_SCULPT_MODE", Mode );
 
 		cs.Attributes.Set( "Heightmap", terrain.HeightMap );
-		cs.Attributes.Set( "ControlMap", terrain.ControlMap );
+		cs.Attributes.Set( "ControlMap", terrain.ControlMap ?? DummyControlMap );
 
 		// Normalized height change per heightmap texel, so the shader can flatten towards
 		// a tilted stroke plane. Zero when the stroke plane is aligned with the terrain up axis.
@@ -282,6 +286,189 @@ public abstract class BaseBrushTool : EditorTool
 			terrain.InvalidateHeightMap();
 	}
 
+	//
+	// A streamed control map has no texture a compute shader could write, so its brushes run on the CPU and write
+	// through Terrain.WriteControl, which sends the change to the resident tiles, the collider and the storage.
+	//
+
+	const int UndoBlockSize = 128;
+
+	readonly Dictionary<(int X, int Y), uint[]> _controlBefore = new();
+	RectInt? _controlDirty;
+	static Texture _cpuBrushTexture;
+	static float[] _cpuBrushPixels;
+	static Texture _dummyControlMap;
+
+	/// <summary>
+	/// What the sculpt shader's control map binding takes when the terrain has no such texture (it only reads it in hole mode).
+	/// </summary>
+	protected static Texture DummyControlMap => _dummyControlMap ??= Texture.Create( 1, 1, ImageFormat.R32_UINT ).WithUAVBinding().Finish();
+
+	/// <summary>New packed control texel from the old one and the brush's value there (its mask times its strength).</summary>
+	protected delegate uint ControlBrushFunc( uint texel, float brush );
+
+	static float[] CpuBrushPixels( Texture texture, out int width, out int height )
+	{
+		width = texture.Width;
+		height = texture.Height;
+
+		if ( _cpuBrushTexture != texture || _cpuBrushPixels is null )
+		{
+			var colors = texture.GetPixels();
+			_cpuBrushPixels = new float[colors.Length];
+			for ( int i = 0; i < colors.Length; i++ )
+				_cpuBrushPixels[i] = colors[i].r / 255.0f;
+
+			_cpuBrushTexture = texture;
+		}
+
+		return _cpuBrushPixels;
+	}
+
+	// The shader's bilinear sampler with a border of zero
+	static float SampleBrush( float[] pixels, int width, int height, float u, float v )
+	{
+		float fx = u * width - 0.5f, fy = v * height - 0.5f;
+		int x0 = (int)MathF.Floor( fx ), y0 = (int)MathF.Floor( fy );
+		float tx = fx - x0, ty = fy - y0;
+
+		float At( int x, int y ) => (uint)x >= (uint)width || (uint)y >= (uint)height ? 0.0f : pixels[y * width + x];
+
+		float top = At( x0, y0 ) * (1 - tx) + At( x0 + 1, y0 ) * tx;
+		float bottom = At( x0, y0 + 1 ) * (1 - tx) + At( x0 + 1, y0 + 1 ) * tx;
+		return top * (1 - ty) + bottom * ty;
+	}
+
+	/// <summary>
+	/// Applies <paramref name="apply"/> over the texels under the brush: the same square the compute shaders cover, with the
+	/// same rotation and mask, <paramref name="strength"/> being what the shader's BrushSettings.Strength is.
+	/// </summary>
+	protected void PaintControlOnCpu( Terrain terrain, TerrainPaintParameters paint, int size, float strength, ControlBrushFunc apply )
+	{
+		int res = terrain.Storage.Resolution;
+		int x0 = (int)(res * paint.HitUV.x) - size / 2;
+		int y0 = (int)(res * paint.HitUV.y) - size / 2;
+
+		int left = Math.Max( x0, 0 ), top = Math.Max( y0, 0 );
+		int right = Math.Min( x0 + size, res ), bottom = Math.Min( y0 + size, res );
+		if ( right <= left || bottom <= top ) return;
+
+		var region = new RectInt( left, top, right - left, bottom - top );
+		RememberControlBlocks( terrain, region );
+
+		var texels = new uint[region.Width * region.Height];
+		terrain.ReadControl( region, texels );
+
+		var pixels = CpuBrushPixels( paint.Brush.Texture, out int brushWidth, out int brushHeight );
+		float angle = paint.BrushSettings.Rotation * MathF.PI / 180f;
+		float sin = MathF.Sin( angle ), cos = MathF.Cos( angle );
+
+		Parallel.For( 0, region.Height, row =>
+		{
+			float v = (float)(top + row - y0) / size - 0.5f;
+			for ( int column = 0; column < region.Width; column++ )
+			{
+				float u = (float)(left + column - x0) / size - 0.5f;
+				float brush = SampleBrush( pixels, brushWidth, brushHeight, u * cos - v * sin + 0.5f, u * sin + v * cos + 0.5f ) * strength;
+
+				int index = row * region.Width + column;
+				texels[index] = apply( texels[index], brush );
+			}
+		} );
+
+		terrain.WriteControl( region, texels, false );
+		_controlDirty = Union( _controlDirty, region );
+	}
+
+	// The undo blocks a stroke touches, as they were before it
+	void RememberControlBlocks( Terrain terrain, RectInt region )
+	{
+		for ( int by = region.Top / UndoBlockSize; by <= (region.Bottom - 1) / UndoBlockSize; by++ )
+		{
+			for ( int bx = region.Left / UndoBlockSize; bx <= (region.Right - 1) / UndoBlockSize; bx++ )
+			{
+				if ( _controlBefore.ContainsKey( (bx, by) ) ) continue;
+
+				var rect = ControlBlock( terrain, bx, by );
+				var block = new uint[rect.Width * rect.Height];
+				terrain.ReadControl( rect, block );
+				_controlBefore[(bx, by)] = block;
+			}
+		}
+	}
+
+	static RectInt ControlBlock( Terrain terrain, int bx, int by )
+	{
+		int res = terrain.Storage.Resolution;
+		int x = bx * UndoBlockSize, y = by * UndoBlockSize;
+		return new RectInt( x, y, Math.Min( UndoBlockSize, res - x ), Math.Min( UndoBlockSize, res - y ) );
+	}
+
+	/// <summary>
+	/// A stroke painted on the CPU is over: one undo step that puts back the blocks it touched as they were, and redo that
+	/// puts back what it left.
+	/// </summary>
+	protected void EndControlStroke( Terrain terrain )
+	{
+		if ( _controlBefore.Count == 0 ) return;
+
+		var before = _controlBefore.ToDictionary( x => x.Key, x => x.Value );
+		_controlBefore.Clear();
+
+		// The strokes' writes left collision alone: it's brought up to date once, over everything they touched
+		if ( _controlDirty is { } dirty )
+			terrain.UpdateCollision( Terrain.SyncFlags.Control, dirty );
+
+		_controlDirty = null;
+
+		var after = new Dictionary<(int X, int Y), uint[]>();
+		foreach ( var key in before.Keys )
+		{
+			var rect = ControlBlock( terrain, key.X, key.Y );
+			var block = new uint[rect.Width * rect.Height];
+			terrain.ReadControl( rect, block );
+			after[key] = block;
+		}
+
+		Action Restore( Dictionary<(int X, int Y), uint[]> blocks ) => () =>
+		{
+			if ( !terrain.IsValid() )
+				return;
+
+			RectInt? touched = null;
+			foreach ( var (key, block) in blocks )
+			{
+				var rect = ControlBlock( terrain, key.X, key.Y );
+				terrain.WriteControl( rect, block, false );
+				touched = Union( touched, rect );
+			}
+
+			if ( touched is { } all )
+				terrain.UpdateCollision( Terrain.SyncFlags.Control, all );
+		};
+
+		SceneEditorSession.Active.UndoSystem.Insert( $"Terrain {DisplayInfo.For( this ).Name}", Restore( before ), Restore( after ) );
+	}
+
+	static RectInt Union( RectInt? total, RectInt rect )
+	{
+		if ( total is not { } t ) return rect;
+
+		int left = Math.Min( t.Left, rect.Left ), top = Math.Min( t.Top, rect.Top );
+		return new RectInt( left, top, Math.Max( t.Right, rect.Right ) - left, Math.Max( t.Bottom, rect.Bottom ) - top );
+	}
+
+
+	protected static uint HoleTexel( uint texel, float brush )
+	{
+		bool set = brush > 0.1f, clear = brush < -0.1f;
+		if ( !set && !clear ) return texel;
+
+		var material = new CompactTerrainMaterial( texel );
+		material.IsHole = set;
+		return material.Packed;
+	}
+
 	T[] CopyRegion<T>( T[] data, int stride, RectInt rect ) where T : unmanaged
 	{
 		T[] region = new T[rect.Width * rect.Height];
@@ -314,6 +501,14 @@ public abstract class BaseBrushTool : EditorTool
 
 	protected virtual void OnPaintEnded( Terrain terrain )
 	{
+		// A hole brush on a streamed terrain ran on the CPU and wrote as it went: only the undo is left
+		if ( terrain.IsControlMapStreamed && Mode == SculptMode.Hole )
+		{
+			EndControlStroke( terrain );
+			_snapshot = null;
+			return;
+		}
+
 		// Clamp our dirty region within the bounds of the terrain
 		_dirtyRegion.Left = Math.Clamp( _dirtyRegion.Left, 0, terrain.Storage.Resolution - 1 );
 		_dirtyRegion.Right = Math.Clamp( _dirtyRegion.Right, 0, terrain.Storage.Resolution - 1 );

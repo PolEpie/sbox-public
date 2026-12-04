@@ -1,4 +1,6 @@
-﻿namespace Sandbox;
+﻿using System.Buffers;
+
+namespace Sandbox;
 
 public partial class Terrain
 {
@@ -32,6 +34,88 @@ public partial class Terrain
 		region.Top = Math.Clamp( region.Top, 0, max );
 		region.Bottom = Math.Clamp( region.Bottom, region.Top, max );
 		return region;
+	}
+
+	/// <summary>
+	/// Reads a rectangle of the control map into <paramref name="destination"/>, row by row. The rectangle has to be inside the terrain.
+	/// A big terrain keeps its control map as compressed tiles, and this reads only the ones the rectangle touches.
+	/// </summary>
+	public void ReadControl( RectInt region, uint[] destination )
+	{
+		Assert.NotNull( Storage );
+		Assert.True( region.Left >= 0 && region.Top >= 0 && region.Right <= Storage.Resolution && region.Bottom <= Storage.Resolution, "Region is outside the terrain" );
+
+		if ( region.Width > 0 && region.Height > 0 )
+			Storage.ReadControlRegion( region.Left, region.Top, region.Width, region.Height, destination, 0, region.Width );
+	}
+
+	/// <summary>
+	/// Writes a rectangle of the control map from <paramref name="data"/>, row by row, and brings everything that shows it up
+	/// to date: the GPU (the resident tiles when the control map is streamed), holes, <see cref="OnTerrainModified"/> and,
+	/// unless <paramref name="updateCollision"/> is off, collision. Unlike a GPU brush it works on a streamed terrain.
+	/// </summary>
+	public void WriteControl( RectInt region, uint[] data, bool updateCollision = true )
+	{
+		Assert.NotNull( Storage );
+		Assert.True( region.Left >= 0 && region.Top >= 0 && region.Right <= Storage.Resolution && region.Bottom <= Storage.Resolution, "Region is outside the terrain" );
+
+		int count = region.Width * region.Height;
+		if ( count <= 0 ) return;
+
+		// The holes the region had, to keep the terrain's count without counting every texel again
+		var before = ArrayPool<uint>.Shared.Rent( count );
+		try
+		{
+			Storage.ReadControlRegion( region.Left, region.Top, region.Width, region.Height, before, 0, region.Width );
+			int holes = 0;
+			for ( int i = 0; i < count; i++ )
+			{
+				if ( new CompactTerrainMaterial( before[i] ).IsHole ) holes--;
+				if ( new CompactTerrainMaterial( data[i] ).IsHole ) holes++;
+			}
+
+			_holeCount += holes;
+			_rowHoleCounts = null;
+		}
+		finally
+		{
+			ArrayPool<uint>.Shared.Return( before );
+		}
+
+		Storage.WriteControlRegion( region.Left, region.Top, region.Width, region.Height, data, 0, region.Width );
+
+		bool hasHoles = _holeCount > 0;
+		if ( hasHoles != _hasHoles )
+		{
+			_hasHoles = hasHoles;
+			if ( _so.IsValid() )
+				_so.Attributes.Set( "TerrainHasHoles", _hasHoles );
+		}
+
+		if ( Graphics.IsAvailable )
+		{
+			if ( ControlStreamed )
+				RefreshControlStreamRegion( region );
+			else if ( ControlMap is not null )
+				ControlMap.Update( new ReadOnlySpan<UInt32>( Storage.ControlMap ) );
+		}
+
+		// Collision is the dear part of a write (the physics heightfield takes its surface ids by region), so a brush that
+		// writes every frame asks for it once, at the end of its stroke, through UpdateCollision
+		if ( updateCollision )
+			UpdateColliderMaterials( region.Left, region.Top, region.Width, region.Height );
+
+		OnTerrainModified?.Invoke( SyncFlags.Control, region );
+	}
+
+	/// <summary>
+	/// Each material's share of the terrain (32 slots, by control map id): the base gets 1 - blend, the overlay blend, holes count
+	/// for nothing. Reads a streamed terrain's compressed tiles without inflating them.
+	/// </summary>
+	public double[] GetMaterialCoverage()
+	{
+		Assert.NotNull( Storage );
+		return Storage.ControlCoverage();
 	}
 
 
@@ -115,7 +199,7 @@ public partial class Terrain
 		}
 
 		// The maps were written in place, so the setters didn't see it
-		Storage.MapsChanged();
+		Storage.MapsChanged( flags.HasFlag( SyncFlags.Control ) );
 
 		// Notify listeners that terrain was modified
 		OnTerrainModified?.Invoke( flags, region );
@@ -144,7 +228,7 @@ public partial class Terrain
 
 		region = ClampToResolution( region );
 
-		Storage.MapsChanged();
+		Storage.MapsChanged( flags.HasFlag( SyncFlags.Control ) );
 
 		SyncGPUTexture();
 		UpdateCollision( flags, region );

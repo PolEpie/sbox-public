@@ -2,7 +2,7 @@ namespace Sandbox;
 
 public partial class Terrain
 {
-	[ConVar( "r_terrain_control_stream", Min = 0, Max = 2, Help = "Stream a big terrain's control map as tiles around the camera instead of keeping it all on the GPU (0: off, 1: in game only, 2: always, editing the control map then doesn't work)" )]
+	[ConVar( "r_terrain_control_stream", Min = 0, Max = 2, Help = "Stream a big terrain's control map as tiles around the camera instead of keeping it all on the GPU (0: off, 1: in game only, 2: always: the editor paints it on the CPU, tile by tile)" )]
 	internal static int ControlStreamMode { get; set; } = 1;
 
 	[ConVar( "r_terrain_control_stream_radius", Min = 1000, Help = "World units around the camera whose control map tiles stay resident" )]
@@ -231,6 +231,30 @@ public partial class Terrain
 
 		for ( int tile = 0; tile < _controlTiles.Length; tile++ )
 			_controlTiles[tile]?.Update( ReadControlTile( tile ) );
+	}
+
+	/// <summary>
+	/// A rectangle of the control map changed on the CPU: send the overview and the resident tiles whose window (the tile and its
+	/// one texel border) touches it.
+	/// </summary>
+	void RefreshControlStreamRegion( RectInt region )
+	{
+		_controlOverview.Update( new ReadOnlySpan<uint>( BuildControlOverview() ) );
+
+		const int t = ControlTileSize;
+		int firstX = region.Left - t - 1 < 0 ? 0 : (region.Left - t - 1) / t + 1;
+		int firstY = region.Top - t - 1 < 0 ? 0 : (region.Top - t - 1) / t + 1;
+		int lastX = Math.Min( _tilesPerSide - 1, region.Right / t );
+		int lastY = Math.Min( _tilesPerSide - 1, region.Bottom / t );
+
+		for ( int y = firstY; y <= lastY; y++ )
+		{
+			for ( int x = firstX; x <= lastX; x++ )
+			{
+				int tile = y * _tilesPerSide + x;
+				_controlTiles[tile]?.Update( ReadControlTile( tile ) );
+			}
+		}
 	}
 
 	static long GpuBytes( Texture texture )

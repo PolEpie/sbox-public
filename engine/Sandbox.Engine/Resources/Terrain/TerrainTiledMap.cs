@@ -140,6 +140,8 @@ internal sealed class TerrainTiledMap
 	/// </summary>
 	public T[] Inflate<T>() where T : unmanaged
 	{
+		Flush();
+
 		var result = new T[Length];
 
 		Parallel.For( 0, TileCount, tile =>
@@ -183,16 +185,24 @@ internal sealed class TerrainTiledMap
 					int left = Math.Max( x, tx ), right = Math.Min( x + width, tx + tw );
 					int top = Math.Max( y, ty ), bottom = Math.Min( y + height, ty + th );
 
-					if ( IsUniform( tile ) )
-					{
-						var value = FromUInt<T>( _value[tile] );
-						for ( int row = top; row < bottom; row++ )
-							destination.AsSpan( destinationOffset + (row - y) * destinationStride + (left - x), right - left ).Fill( value );
+					uint[] edited = null;
+					if ( _edits.Count > 0 ) _edits.TryGetValue( tile, out edited );
 
-						continue;
+					T[] texels = (object)edited as T[];
+					if ( texels is null )
+					{
+						if ( IsUniform( tile ) )
+						{
+							var value = FromUInt<T>( _value[tile] );
+							for ( int row = top; row < bottom; row++ )
+								destination.AsSpan( destinationOffset + (row - y) * destinationStride + (left - x), right - left ).Fill( value );
+
+							continue;
+						}
+
+						texels = CachedTile<T>( tile );
 					}
 
-					var texels = CachedTile<T>( tile );
 					for ( int row = top; row < bottom; row++ )
 						Array.Copy( texels, (row - ty) * tw + (left - tx), destination, destinationOffset + (row - y) * destinationStride + (left - x), right - left );
 				}
@@ -231,12 +241,164 @@ internal sealed class TerrainTiledMap
 		return texels;
 	}
 
+	// Tiles of a uint map being edited, inflated, oldest first. Reads see them before the stored data; Flush stores them back.
+	// Only a handful stay: an editor stroke touches few tiles and each is a megabyte inflated.
+	const int MaxEditedTiles = 32;
+	readonly Dictionary<int, uint[]> _edits = new();
+	readonly List<int> _editOrder = new();
+
+	/// <summary>
+	/// Writes a rectangle of a uint map, which has to be inside it: <paramref name="source"/> holds it row by row,
+	/// <paramref name="sourceStride"/> texels a row, from <paramref name="sourceOffset"/>. The tiles it touches are inflated
+	/// and kept as edited until <see cref="Flush"/>, so nothing else is.
+	/// </summary>
+	public void WriteRegion( int x, int y, int width, int height, uint[] source, int sourceOffset, int sourceStride )
+	{
+		int tileSize = TileSize;
+
+		lock ( _cacheLock )
+		{
+			for ( int tileY = y / tileSize; tileY <= (y + height - 1) / tileSize; tileY++ )
+			{
+				for ( int tileX = x / tileSize; tileX <= (x + width - 1) / tileSize; tileX++ )
+				{
+					int tile = tileY * TilesPerSide + tileX;
+					var (tx, ty, tw, th) = TileRect( tile );
+					var texels = EditableTile( tile );
+
+					int left = Math.Max( x, tx ), right = Math.Min( x + width, tx + tw );
+					int top = Math.Max( y, ty ), bottom = Math.Min( y + height, ty + th );
+					for ( int row = top; row < bottom; row++ )
+						Array.Copy( source, sourceOffset + (row - y) * sourceStride + (left - x), texels, (row - ty) * tw + (left - tx), right - left );
+				}
+			}
+		}
+	}
+
+	// Called with _cacheLock held
+	uint[] EditableTile( int tile )
+	{
+		if ( _edits.TryGetValue( tile, out var edited ) )
+		{
+			_editOrder.Remove( tile );
+			_editOrder.Add( tile );
+			return edited;
+		}
+
+		var (_, _, width, height) = TileRect( tile );
+		edited = new uint[width * height];
+		ReadTile<uint>( tile, edited );
+		_edits[tile] = edited;
+		_editOrder.Add( tile );
+
+		// The oldest goes back to being stored, quickly: this is mid stroke
+		if ( _editOrder.Count > MaxEditedTiles )
+			StoreEdited( _editOrder[0], CompressionLevel.Fastest );
+
+		return edited;
+	}
+
+	// Called with _cacheLock held
+	void StoreEdited( int tile, CompressionLevel level )
+	{
+		var texels = _edits[tile];
+		_edits.Remove( tile );
+		_editOrder.Remove( tile );
+
+		for ( int i = _cache.Count - 1; i >= 0; i-- )
+			if ( _cache[i].Tile == tile ) _cache.RemoveAt( i );
+
+		bool uniform = true;
+		for ( int i = 1; i < texels.Length && uniform; i++ )
+			uniform = texels[i] == texels[0];
+
+		if ( uniform )
+		{
+			_data[tile] = null;
+			_value[tile] = texels[0];
+			return;
+		}
+
+		_data[tile] = Deflate( MemoryMarshal.AsBytes( texels.AsSpan() ), level );
+	}
+
+	/// <summary>Stores every edited tile back, deflated, so the stored tiles are the whole map again.</summary>
+	public void Flush()
+	{
+		lock ( _cacheLock )
+		{
+			while ( _editOrder.Count > 0 )
+				StoreEdited( _editOrder[0], CompressionLevel.Optimal );
+		}
+	}
+
+	/// <summary>
+	/// Each material's share of a uint control map (the base gets 1 - blend, the overlay blend, holes nothing) and the texels
+	/// that aren't holes. Uniform tiles are settled without inflating them, the others one at a time in parallel.
+	/// </summary>
+	public (double[] Weights, long Texels) Coverage()
+	{
+		var weights = new double[32];
+		long texels = 0;
+		var gate = new object();
+
+		Parallel.For( 0, TileCount, () => (new double[32], 0L), ( tile, _, local ) =>
+		{
+			var (_, _, width, height) = TileRect( tile );
+			uint[] edited;
+			lock ( _cacheLock ) _edits.TryGetValue( tile, out edited );
+
+			void Add( uint packed, long count )
+			{
+				var m = new CompactTerrainMaterial( packed );
+				if ( m.IsHole ) return;
+
+				local.Item2 += count;
+				double blend = m.BlendFactor / 255.0;
+				local.Item1[m.BaseTextureId] += (1 - blend) * count;
+				local.Item1[m.OverlayTextureId] += blend * count;
+			}
+
+			if ( edited is null && IsUniform( tile ) )
+			{
+				Add( _value[tile], (long)width * height );
+				return local;
+			}
+
+			var buffer = edited is null ? ArrayPool<uint>.Shared.Rent( width * height ) : null;
+			try
+			{
+				if ( edited is null ) ReadTile<uint>( tile, buffer );
+				var source = edited ?? buffer;
+				for ( int i = 0; i < width * height; i++ )
+					Add( source[i], 1 );
+			}
+			finally
+			{
+				if ( buffer is not null ) ArrayPool<uint>.Shared.Return( buffer );
+			}
+
+			return local;
+		}, local =>
+		{
+			lock ( gate )
+			{
+				for ( int i = 0; i < 32; i++ ) weights[i] += local.Item1[i];
+				texels += local.Item2;
+			}
+		} );
+
+		return (weights, texels);
+	}
+
 	/// <summary>
 	/// How many texels of a map of uints satisfy <paramref name="predicate"/>, uniform tiles settled without inflating them
 	/// and the others inflated one at a time, in parallel.
 	/// </summary>
 	public long CountWhere( Func<uint, bool> predicate )
 	{
+		Flush();
+
 		long total = 0;
 
 		Parallel.For( 0, TileCount, tile =>
@@ -276,6 +438,8 @@ internal sealed class TerrainTiledMap
 	{
 		get
 		{
+			Flush();
+
 			int length = 8 + TileCount * DirectoryEntryBytes;
 			foreach ( var data in _data )
 				length += data?.Length ?? 0;
@@ -289,6 +453,8 @@ internal sealed class TerrainTiledMap
 	/// </summary>
 	public void Write( ref ByteStream stream )
 	{
+		Flush();
+
 		stream.Write( Resolution );
 		stream.Write( TileSize );
 
@@ -340,10 +506,10 @@ internal sealed class TerrainTiledMap
 		return map;
 	}
 
-	static byte[] Deflate( ReadOnlySpan<byte> bytes )
+	static byte[] Deflate( ReadOnlySpan<byte> bytes, CompressionLevel level = CompressionLevel.Optimal )
 	{
 		using var memory = new MemoryStream();
-		using ( var deflate = new DeflateStream( memory, CompressionLevel.Optimal, leaveOpen: true ) )
+		using ( var deflate = new DeflateStream( memory, level, leaveOpen: true ) )
 			deflate.Write( bytes );
 
 		return memory.ToArray();
@@ -367,45 +533,47 @@ internal static class TerrainControlOverview
 
 		Parallel.For( 0, n, by =>
 		{
-			Span<float> weights = stackalloc float[32];
-
 			for ( int bx = 0; bx < n; bx++ )
-			{
-				weights.Clear();
-				int holes = 0;
-
-				for ( int y = 0; y < decimation; y++ )
-				{
-					int row = (by * decimation + y) * resolution + bx * decimation;
-					for ( int x = 0; x < decimation; x++ )
-					{
-						var texel = new CompactTerrainMaterial( control[row + x] );
-						if ( texel.IsHole ) holes++;
-
-						float blend = texel.BlendFactor / 255.0f;
-						weights[texel.BaseTextureId] += 1.0f - blend;
-						weights[texel.OverlayTextureId] += blend;
-					}
-				}
-
-				int first = 0;
-				for ( int i = 1; i < 32; i++ )
-					if ( weights[i] > weights[first] ) first = i;
-
-				int second = first == 0 ? 1 : 0;
-				for ( int i = 0; i < 32; i++ )
-					if ( i != first && weights[i] > weights[second] ) second = i;
-
-				byte blendFactor = 0;
-				if ( weights[second] > 0 )
-					blendFactor = (byte)MathF.Round( weights[second] / (weights[first] + weights[second]) * 255.0f );
-				else
-					second = first;
-
-				overview[by * n + bx] = new CompactTerrainMaterial( (byte)first, (byte)second, blendFactor, holes * 2 > decimation * decimation ).Packed;
-			}
+				overview[by * n + bx] = Block( control, by * decimation * resolution + bx * decimation, resolution, decimation );
 		} );
 
 		return overview;
+	}
+
+	/// <summary>One overview texel: the block of decimation² texels at <paramref name="offset"/> in a map <paramref name="stride"/> wide.</summary>
+	public static uint Block( uint[] control, int offset, int stride, int decimation )
+	{
+		Span<float> weights = stackalloc float[32];
+		int holes = 0;
+
+		for ( int y = 0; y < decimation; y++ )
+		{
+			int row = offset + y * stride;
+			for ( int x = 0; x < decimation; x++ )
+			{
+				var texel = new CompactTerrainMaterial( control[row + x] );
+				if ( texel.IsHole ) holes++;
+
+				float blend = texel.BlendFactor / 255.0f;
+				weights[texel.BaseTextureId] += 1.0f - blend;
+				weights[texel.OverlayTextureId] += blend;
+			}
+		}
+
+		int first = 0;
+		for ( int i = 1; i < 32; i++ )
+			if ( weights[i] > weights[first] ) first = i;
+
+		int second = first == 0 ? 1 : 0;
+		for ( int i = 0; i < 32; i++ )
+			if ( i != first && weights[i] > weights[second] ) second = i;
+
+		byte blendFactor = 0;
+		if ( weights[second] > 0 )
+			blendFactor = (byte)MathF.Round( weights[second] / (weights[first] + weights[second]) * 255.0f );
+		else
+			second = first;
+
+		return new CompactTerrainMaterial( (byte)first, (byte)second, blendFactor, holes * 2 > decimation * decimation ).Packed;
 	}
 }

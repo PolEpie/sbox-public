@@ -137,27 +137,23 @@ public partial class Terrain
 
 		// Extract base texture IDs from the compact format for the specified region
 		var materials = new byte[w * h];
+		var control = ArrayPool<uint>.Shared.Rent( w * h );
 
-		for ( int offsetY = 0; offsetY < h; offsetY++ )
+		try
 		{
-			for ( int offsetX = 0; offsetX < w; offsetX++ )
+			Storage.ReadControlRegion( x, y, w, h, control, 0, w );
+
+			for ( int i = 0; i < materials.Length; i++ )
 			{
-				int sourceIndex = (x + offsetX) + (y + offsetY) * Storage.Resolution;
-				int destIndex = offsetX + offsetY * w;
+				var material = new CompactTerrainMaterial( control[i] );
 
-				var material = new CompactTerrainMaterial( Storage.ControlMap[sourceIndex] );
-
-				// If marked as a hole, use 255
-				if ( material.IsHole )
-				{
-					materials[destIndex] = 255;
-				}
-				else
-				{
-					// Use the base texture ID
-					materials[destIndex] = material.BaseTextureId;
-				}
+				// If marked as a hole, use 255, otherwise the base texture ID
+				materials[i] = material.IsHole ? (byte)255 : material.BaseTextureId;
 			}
+		}
+		finally
+		{
+			ArrayPool<uint>.Shared.Return( control );
 		}
 
 		fixed ( byte* pMaterials = materials )
