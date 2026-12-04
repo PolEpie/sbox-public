@@ -86,11 +86,23 @@ float2 TerrainLocalToUv( float2 local )
 	return local / ( TerrainTextureSize( TerrainTexture( terrain.HeightMapTexture ), 0 ) * terrain.UnitsPerTexel );
 }
 
-/// The baked terrain-local geometric normal: flat up where it isn't built.
+/// The terrain-local geometric normal: the baked map's, or where it isn't built (a streamed terrain keeps none, it would be
+/// as big as the heightmap twice over) central differences of the heightmap, as the bake takes them.
 float3 TerrainSampleNormal( float2 uv )
 {
 	TerrainData terrain = TerrainInfo();
-	if ( terrain.NormalMapTexture == 0 ) return float3( 0, 0, 1 );
+
+	if ( terrain.NormalMapTexture == 0 )
+	{
+		Texture2D heightMap = TerrainTexture( terrain.HeightMapTexture );
+		float2 step = 1.0 / float2( TerrainTextureSize( heightMap, 0 ) );
+		float hl = heightMap.SampleLevel( TerrainBilinearClamp, uv - float2( step.x, 0 ), 0 ).r;
+		float hr = heightMap.SampleLevel( TerrainBilinearClamp, uv + float2( step.x, 0 ), 0 ).r;
+		float ht = heightMap.SampleLevel( TerrainBilinearClamp, uv - float2( 0, step.y ), 0 ).r;
+		float hb = heightMap.SampleLevel( TerrainBilinearClamp, uv + float2( 0, step.y ), 0 ).r;
+		return normalize( float3( hl - hr, ht - hb, terrain.UnitsPerTexel / max( terrain.HeightScale, 1e-4 ) ) );
+	}
+
 	float3 n;
 	n.xy = TerrainTexture( terrain.NormalMapTexture ).SampleLevel( TerrainBilinearClamp, uv, 0 ).xy * 2.0 - 1.0;
 	n.z = sqrt( saturate( 1.0 - dot( n.xy, n.xy ) ) );

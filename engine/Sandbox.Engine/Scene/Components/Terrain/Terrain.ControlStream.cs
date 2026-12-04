@@ -14,6 +14,15 @@ public partial class Terrain
 	[ConVar( "r_terrain_control_stats", Help = "Log the terrain's control map memory once a second" )]
 	internal static bool ControlStats { get; set; }
 
+	[ConVar( "r_terrain_control_debug", Help = "Draw the streamed control map's tiles on screen: green resident, yellow waiting to load, dark grey out of range, white the camera's tile" )]
+	internal static bool ControlDebug { get; set; }
+
+	TerrainControlDebugSceneObject _debugTiles;
+	int _controlEvictions;
+	long _controlTileLoadsTotal;
+	double _debugGpuMb;
+	RealTimeSince _debugGpuAge;
+
 	/// <summary>
 	/// Texels per tile side, not counting the one texel border each tile keeps from its neighbours so a bilinear
 	/// gather never leaves its tile. 254 makes the texture 256², which the allocator takes whole: a 258² one measured
@@ -92,11 +101,15 @@ public partial class Terrain
 		}
 
 		_controlOverview?.Dispose();
+		_debugTiles?.Delete();
 		ControlTileBuffer?.Dispose();
 
 		_controlTiles = null;
 		_controlTable = null;
 		_controlOverview = null;
+		_debugTiles = null;
+		_controlEvictions = 0;
+		_controlTileLoadsTotal = 0;
 		_tileScratch = null;
 		ControlTileBuffer = null;
 		_residentTiles = 0;
@@ -163,6 +176,7 @@ public partial class Terrain
 		_controlTableDirty = true;
 
 		_controlTileLoads++;
+		_controlTileLoadsTotal++;
 		_controlTileLoadTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
 	}
 
@@ -189,12 +203,7 @@ public partial class Terrain
 
 		for ( int tile = 0; tile < _controlTiles.Length; tile++ )
 		{
-			float left = tile % _tilesPerSide * tileWorld;
-			float top = tile / _tilesPerSide * tileWorld;
-			float dx = Math.Max( Math.Max( left - local.x, local.x - (left + tileWorld) ), 0 );
-			float dy = Math.Max( Math.Max( top - local.y, local.y - (top + tileWorld) ), 0 );
-			float distance = MathF.Sqrt( dx * dx + dy * dy );
-
+			float distance = ControlTileDistance( tile, local, tileWorld );
 			if ( _controlTiles[tile] is null )
 			{
 				if ( distance <= radius )
@@ -203,6 +212,7 @@ public partial class Terrain
 			else if ( distance > evictRadius )
 			{
 				EvictControlTile( tile );
+				_controlEvictions++;
 			}
 		}
 
@@ -220,6 +230,65 @@ public partial class Terrain
 			_controlTableDirty = false;
 			ControlTileBuffer.SetData( _controlTable );
 		}
+	}
+
+	/// <summary>Distance from a terrain-local position to the nearest point of a control tile, in world units.</summary>
+	float ControlTileDistance( int tile, Vector3 local, float tileWorld )
+	{
+		float left = tile % _tilesPerSide * tileWorld;
+		float top = tile / _tilesPerSide * tileWorld;
+		float dx = Math.Max( Math.Max( left - local.x, local.x - (left + tileWorld) ), 0 );
+		float dy = Math.Max( Math.Max( top - local.y, local.y - (top + tileWorld) ), 0 );
+		return MathF.Sqrt( dx * dx + dy * dy );
+	}
+
+	/// <summary>
+	/// Draws the tile grid as a small map in the screen's top left (r_terrain_control_debug): green is resident, yellow in range and
+	/// waiting to load, dark grey out of range, the white texel is the camera's tile. Row 0 is the terrain's local y = 0.
+	/// </summary>
+	void DrawControlDebug( Vector3 cameraPosition )
+	{
+		int n = _tilesPerSide;
+		var local = WorldTransform.PointToLocal( cameraPosition );
+		float tileWorld = ControlTileSize * UnitsPerTexel;
+		float radius = ControlStreamRadius;
+
+		var pixels = new Color[n * n];
+		int waiting = 0;
+
+		for ( int tile = 0; tile < pixels.Length; tile++ )
+		{
+			if ( _controlTiles[tile] is not null ) pixels[tile] = new Color32( 60, 200, 80, 255 );
+			else if ( ControlTileDistance( tile, local, tileWorld ) <= radius ) { pixels[tile] = new Color32( 240, 200, 40, 255 ); waiting++; }
+			else pixels[tile] = new Color32( 40, 40, 46, 255 );
+		}
+
+		int camX = Math.Clamp( (int)MathF.Floor( local.x / tileWorld ), 0, n - 1 );
+		int camY = Math.Clamp( (int)MathF.Floor( local.y / tileWorld ), 0, n - 1 );
+		pixels[camY * n + camX] = Color.White;
+
+		// A whole number of screen pixels per tile keeps the tiles crisp
+		int scale = Math.Max( 1, Math.Min( 8, 280 / n ) );
+		var origin = new Vector2( 12, 48 );
+
+		_debugTiles ??= new TerrainControlDebugSceneObject( Scene.SceneWorld );
+		_debugTiles.Set( new Rect( origin.x, origin.y, n * scale, n * scale ), n, pixels );
+
+		var overlay = Scene.DebugOverlay;
+
+		// Asking the device for every tile's size is too much to do every frame
+		if ( _debugGpuAge > 1 )
+		{
+			_debugGpuAge = 0;
+			double bytes = GpuBytes( _controlOverview );
+			foreach ( var tile in _controlTiles ) bytes += GpuBytes( tile );
+			_debugGpuMb = bytes / (1024.0 * 1024.0);
+		}
+
+		overlay.ScreenText( origin + new Vector2( 0, n * scale + 6 ),
+			$"terrain control {Storage.Resolution}²: {_residentTiles}/{_controlTiles.Length} tiles resident, {waiting} waiting, {_controlTileLoadsTotal} loaded, {_controlEvictions} evicted, gpu {_debugGpuMb:0.0} MB\n" +
+			$"camera tile ({camX}, {camY}), radius {radius:0} units ({radius / tileWorld:0.0} tiles), {ControlStreamUploads} loads per frame",
+			12, TextFlag.LeftTop, Color.White );
 	}
 
 	/// <summary>
@@ -279,6 +348,7 @@ public partial class Terrain
 		double oneTexture = resolution * resolution * 4 / Mb;
 		double cpuArray = Storage.ControlMapIsTiled ? 0 : resolution * resolution * 4L / Mb;
 		double heightGpu = GpuBytes( HeightMap ) / Mb;
+		double normalGpu = GpuBytes( NormalMap ) / Mb;
 
 		if ( ControlStreamed )
 		{
@@ -287,13 +357,13 @@ public partial class Terrain
 			_controlStreamTicks = 0;
 			_controlStreamFrames = 0;
 			double loadMs = _controlTileLoads > 0 ? _controlTileLoadTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _controlTileLoads : 0;
-			Log.Info( $"[terrain control] streamed {resolution}²: {_residentTiles}/{_controlTiles.Length} tiles, gpu {gpu:0.0} MB (one texture {oneTexture:0.0} MB), cpu array {cpuArray:0.0} MB{(Storage.ControlMapIsTiled ? " (tiles only)" : "")}, heightmap gpu {heightGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB, stream update {updateMs:0.000} ms/frame, {_controlTileLoads} tile loads at {loadMs:0.00} ms" );
+			Log.Info( $"[terrain control] streamed {resolution}²: {_residentTiles}/{_controlTiles.Length} tiles, gpu {gpu:0.0} MB (one texture {oneTexture:0.0} MB), cpu array {cpuArray:0.0} MB{(Storage.ControlMapIsTiled ? " (tiles only)" : "")}, heightmap gpu {heightGpu:0.0} MB, normal map gpu {normalGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB, stream update {updateMs:0.000} ms/frame, {_controlTileLoads} tile loads at {loadMs:0.00} ms" );
 			_controlTileLoads = 0;
 			_controlTileLoadTicks = 0;
 		}
 		else
 		{
-			Log.Info( $"[terrain control] one texture {resolution}²: gpu {GpuBytes( ControlMap ) / Mb:0.0} MB, cpu array {cpuArray:0.0} MB, heightmap gpu {heightGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB" );
+			Log.Info( $"[terrain control] one texture {resolution}²: gpu {GpuBytes( ControlMap ) / Mb:0.0} MB, cpu array {cpuArray:0.0} MB, heightmap gpu {heightGpu:0.0} MB, normal map gpu {normalGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB" );
 		}
 	}
 }

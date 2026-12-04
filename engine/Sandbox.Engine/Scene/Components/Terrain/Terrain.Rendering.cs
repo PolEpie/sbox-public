@@ -227,12 +227,26 @@ public partial class Terrain
 	}
 
 	/// <summary>
-	/// Rebuild the baked normal map after height edits.
+	/// Rebuild the baked normal map after height edits. A streamed terrain keeps none: its shaders take the normal from the
+	/// heightmap, so there is nothing to bake or to hold.
 	/// </summary>
 	internal void RebakeNormalMap()
 	{
 		if ( !Graphics.IsAvailable || Storage is null )
 			return;
+
+		if ( ControlStreamed )
+		{
+			if ( NormalMap is not null )
+			{
+				NormalMap.Dispose();
+				NormalMap = null;
+				_normalBakeDirty = false;
+				UpdateTerrainBuffer();
+			}
+
+			return;
+		}
 
 		// Persistent UAV target, reused across bakes so the bindless index stays stable
 		int res = Storage.Resolution;

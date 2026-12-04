@@ -107,6 +107,14 @@ public sealed partial class Terrain : Collider, Component.ExecuteInEditor
 			UpdateControlStream( cam.IsValid() ? cam.WorldPosition : WorldPosition );
 			_controlStreamTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
 			_controlStreamFrames++;
+
+			if ( ControlDebug )
+				DrawControlDebug( cam.IsValid() ? cam.WorldPosition : WorldPosition );
+			else if ( _debugTiles is not null )
+			{
+				_debugTiles.Delete();
+				_debugTiles = null;
+			}
 		}
 
 		if ( Storage is null )

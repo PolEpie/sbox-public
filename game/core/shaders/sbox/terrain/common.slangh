@@ -104,11 +104,20 @@ struct Terrain
     static Texture2D GetControlMap() { return Bindless::GetTexture2D( Get().ControlMapTexture ); }
     static Texture2D GetNormalMap() { return Bindless::GetTexture2D( Get().NormalMapTexture ); }
 
-    // Baked terrain-local geometric normal. Falls back to a flat up-normal if not built.
+    // Terrain-local geometric normal: the baked map's, or where it isn't built (a streamed terrain keeps none) central
+    // differences of the heightmap, as the bake takes them.
     static float3 SampleNormal( float2 uv )
     {
         if ( Get().NormalMapTexture == 0 )
-            return float3( 0, 0, 1 );
+        {
+            Texture2D tHeight = GetHeightMap();
+            float2 step = 1.0 / float2( TextureDimensions2D( tHeight, 0 ) );
+            float hl = tHeight.SampleLevel( g_sBilinearClamp, uv - float2( step.x, 0 ), 0 ).r;
+            float hr = tHeight.SampleLevel( g_sBilinearClamp, uv + float2( step.x, 0 ), 0 ).r;
+            float ht = tHeight.SampleLevel( g_sBilinearClamp, uv - float2( 0, step.y ), 0 ).r;
+            float hb = tHeight.SampleLevel( g_sBilinearClamp, uv + float2( 0, step.y ), 0 ).r;
+            return normalize( float3( hl - hr, ht - hb, Get().UnitsPerTexel / max( Get().HeightScale, 1e-4 ) ) );
+        }
 
         float3 n;
         n.xy = GetNormalMap().SampleLevel( g_sBilinearClamp, uv, 0 ).xy * 2.0 - 1.0;
