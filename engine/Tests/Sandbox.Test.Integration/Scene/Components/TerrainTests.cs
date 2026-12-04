@@ -321,13 +321,13 @@ public class TerrainComponentTest
 
 		// Spans four tiles, ending inside the partial ones
 		var region = new uint[200 * 150];
-		read.ReadRegion( 450, 480, 200, 150, region, 200 );
+		read.ReadRegion( 450, 480, 200, 150, region, 0, 200 );
 		for ( int y = 0; y < 150; y++ )
 			for ( int x = 0; x < 200; x++ )
 				Assert.AreEqual( source[(480 + y) * res + 450 + x], region[y * 200 + x] );
 
 		var corner = new uint[60 * 60];
-		read.ReadRegion( res - 60, res - 60, 60, 60, corner, 60 );
+		read.ReadRegion( res - 60, res - 60, 60, 60, corner, 0, 60 );
 		Assert.AreEqual( source[(res - 1) * res + res - 1], corner[60 * 60 - 1] );
 	}
 
@@ -1050,6 +1050,16 @@ public class TerrainComponentTest
 
 		uint At( int x, int y ) => source[Math.Clamp( y, 0, res - 1 ) * res + Math.Clamp( x, 0, res - 1 )];
 
+		var array = new TerrainStorage();
+		array.SetResolution( res );
+		array.ControlMap = source;
+
+		// The same terrain as saved and loaded, whose control map stays stored tiles
+		var json = array.Serialize().ToJsonString();
+		var tiled = new TerrainStorage { BinaryData = array.BinaryData };
+		tiled.LoadFromJson( json );
+		Assert.IsTrue( tiled.ControlMapIsTiled );
+
 		var destination = new uint[side * side];
 
 		// 1024 texels are 4.03 tiles: the fifth is nearly all border
@@ -1057,15 +1067,21 @@ public class TerrainComponentTest
 		Assert.AreEqual( 5, tilesPerSide );
 
 		// Every texel of a corner tile, an edge tile, an interior tile and the partial ones is the clamped texel at its place in the control map
-		foreach ( var (tileX, tileY) in new[] { (0, 0), (4, 4), (1, 0), (2, 2), (4, 1), (3, 4) } )
+		foreach ( var storage in new[] { array, tiled } )
 		{
-			Terrain.ReadControlTile( source, res, tileY * tilesPerSide + tileX, destination );
-
-			for ( int y = 0; y < side; y++ )
+			foreach ( var (tileX, tileY) in new[] { (0, 0), (4, 4), (1, 0), (2, 2), (4, 1), (3, 4) } )
 			{
-				for ( int x = 0; x < side; x++ )
-					Assert.AreEqual( At( tileX * tile + x - 1, tileY * tile + y - 1 ), destination[y * side + x], $"tile ({tileX}, {tileY}) texel ({x}, {y})" );
+				Terrain.ReadControlTile( storage, tileY * tilesPerSide + tileX, destination );
+
+				for ( int y = 0; y < side; y++ )
+				{
+					for ( int x = 0; x < side; x++ )
+						Assert.AreEqual( At( tileX * tile + x - 1, tileY * tile + y - 1 ), destination[y * side + x], $"tile ({tileX}, {tileY}) texel ({x}, {y})" );
+				}
 			}
 		}
+
+		Assert.IsTrue( tiled.ControlMapIsTiled, "Reading tiles doesn't inflate the control map" );
+		Assert.AreEqual( (long)source.Count( packed => new CompactTerrainMaterial( packed ).IsHole ), tiled.CountControlHoles(), "Holes are counted tile by tile" );
 	}
 }

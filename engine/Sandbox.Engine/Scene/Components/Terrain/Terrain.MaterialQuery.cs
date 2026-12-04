@@ -54,7 +54,7 @@ public partial class Terrain
 	/// </summary>
 	public TerrainMaterialInfo? GetMaterialAtWorldPosition( Vector3 worldPosition )
 	{
-		if ( Storage is null || Storage.ControlMap is null )
+		if ( Storage is null || !Storage.HasControlMap )
 			return null;
 
 		// Convert world position to local terrain space
@@ -71,12 +71,11 @@ public partial class Terrain
 			return null;
 
 		// Convert texture coordinates
-		var x = (int)(uv.x * Storage.Resolution);
-		var y = (int)(uv.y * Storage.Resolution);
+		var x = Math.Min( (int)(uv.x * Storage.Resolution), Storage.Resolution - 1 );
+		var y = Math.Min( (int)(uv.y * Storage.Resolution), Storage.Resolution - 1 );
 
 		// Get the packed material
-		var index = y * Storage.Resolution + x;
-		var packedMaterial = Storage.ControlMap[index];
+		var packedMaterial = Storage.ReadControlTexel( x, y );
 		var material = new CompactTerrainMaterial( packedMaterial );
 
 		// Create the result

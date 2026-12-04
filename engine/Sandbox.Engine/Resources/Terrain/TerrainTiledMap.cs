@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Sandbox;
 
@@ -29,6 +30,11 @@ internal sealed class TerrainTiledMap
 	// The deflated tile, null when it's one repeated value
 	readonly byte[][] _data;
 	readonly uint[] _value;
+
+	// The last tiles ReadRegion inflated, the most recent last. A tile is one deflate stream, so a read costs a whole tile.
+	const int CachedTiles = 8;
+	readonly object _cacheLock = new();
+	readonly List<(int Tile, Array Texels)> _cache = new();
 
 	TerrainTiledMap( int resolution, int tileSize )
 	{
@@ -156,15 +162,16 @@ internal sealed class TerrainTiledMap
 	}
 
 	/// <summary>
-	/// Reads a rectangle of texels without inflating more than the tiles it touches. The rectangle has to be inside the
-	/// map; the destination holds it row by row at <paramref name="destinationStride"/> texels a row.
+	/// Reads a rectangle of texels without inflating more than the tiles it touches, keeping the last few inflated tiles
+	/// because neighbouring reads (a streamed tile and its border, a row of collider blocks) land in the same ones. The
+	/// rectangle has to be inside the map; the destination holds it row by row, <paramref name="destinationStride"/> texels
+	/// a row, from <paramref name="destinationOffset"/>.
 	/// </summary>
-	public void ReadRegion<T>( int x, int y, int width, int height, T[] destination, int destinationStride ) where T : unmanaged
+	public void ReadRegion<T>( int x, int y, int width, int height, T[] destination, int destinationOffset, int destinationStride ) where T : unmanaged
 	{
 		int tileSize = TileSize;
-		var scratch = ArrayPool<T>.Shared.Rent( tileSize * tileSize );
 
-		try
+		lock ( _cacheLock )
 		{
 			for ( int tileY = y / tileSize; tileY <= (y + height - 1) / tileSize; tileY++ )
 			{
@@ -173,19 +180,93 @@ internal sealed class TerrainTiledMap
 					int tile = tileY * TilesPerSide + tileX;
 					var (tx, ty, tw, th) = TileRect( tile );
 
-					ReadTile<T>( tile, scratch );
-
 					int left = Math.Max( x, tx ), right = Math.Min( x + width, tx + tw );
 					int top = Math.Max( y, ty ), bottom = Math.Min( y + height, ty + th );
+
+					if ( IsUniform( tile ) )
+					{
+						var value = FromUInt<T>( _value[tile] );
+						for ( int row = top; row < bottom; row++ )
+							destination.AsSpan( destinationOffset + (row - y) * destinationStride + (left - x), right - left ).Fill( value );
+
+						continue;
+					}
+
+					var texels = CachedTile<T>( tile );
 					for ( int row = top; row < bottom; row++ )
-						Array.Copy( scratch, (row - ty) * tw + (left - tx), destination, (row - y) * destinationStride + (left - x), right - left );
+						Array.Copy( texels, (row - ty) * tw + (left - tx), destination, destinationOffset + (row - y) * destinationStride + (left - x), right - left );
 				}
 			}
 		}
-		finally
+	}
+
+	// Called with _cacheLock held
+	T[] CachedTile<T>( int tile ) where T : unmanaged
+	{
+		for ( int i = _cache.Count - 1; i >= 0; i-- )
 		{
-			ArrayPool<T>.Shared.Return( scratch );
+			if ( _cache[i].Tile != tile ) continue;
+
+			var hit = _cache[i];
+			_cache.RemoveAt( i );
+			_cache.Add( hit );
+			return (T[])hit.Texels;
 		}
+
+		var (_, _, width, height) = TileRect( tile );
+		T[] texels = null;
+
+		if ( _cache.Count == CachedTiles )
+		{
+			// Reuse the oldest one's array when it fits: a tile is a megabyte, too big to leave for the GC every miss
+			if ( _cache[0].Texels is T[] oldest && oldest.Length == width * height )
+				texels = oldest;
+
+			_cache.RemoveAt( 0 );
+		}
+
+		texels ??= new T[width * height];
+		ReadTile<T>( tile, texels );
+		_cache.Add( (tile, texels) );
+		return texels;
+	}
+
+	/// <summary>
+	/// How many texels of a map of uints satisfy <paramref name="predicate"/>, uniform tiles settled without inflating them
+	/// and the others inflated one at a time, in parallel.
+	/// </summary>
+	public long CountWhere( Func<uint, bool> predicate )
+	{
+		long total = 0;
+
+		Parallel.For( 0, TileCount, tile =>
+		{
+			var (_, _, width, height) = TileRect( tile );
+			long count = 0;
+
+			if ( IsUniform( tile ) )
+			{
+				count = predicate( _value[tile] ) ? (long)width * height : 0;
+			}
+			else
+			{
+				var texels = ArrayPool<uint>.Shared.Rent( width * height );
+				try
+				{
+					ReadTile<uint>( tile, texels );
+					for ( int i = 0; i < width * height; i++ )
+						if ( predicate( texels[i] ) ) count++;
+				}
+				finally
+				{
+					ArrayPool<uint>.Shared.Return( texels );
+				}
+			}
+
+			Interlocked.Add( ref total, count );
+		} );
+
+		return total;
 	}
 
 	const int DirectoryEntryBytes = 5;

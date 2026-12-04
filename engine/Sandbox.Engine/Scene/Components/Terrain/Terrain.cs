@@ -259,7 +259,7 @@ public sealed partial class Terrain : Collider, Component.ExecuteInEditor
 		// Absolutely fucked if these aren't valid
 		Assert.NotNull( Storage );
 		Assert.NotNull( Storage.HeightMap );
-		Assert.NotNull( Storage.ControlMap );
+		Assert.True( Storage.HasControlMap, "Terrain storage has no control map" );
 
 		HeightMap?.Dispose();
 		ControlMap?.Dispose();

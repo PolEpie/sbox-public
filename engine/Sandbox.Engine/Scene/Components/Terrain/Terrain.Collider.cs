@@ -20,6 +20,9 @@ public partial class Terrain
 	private PhysicsShape _shape;
 	private int _shapeResolution;
 
+	// A tiled terrain file's tile size, so a block is read out of a single tile
+	const int SurfaceBlockSize = TerrainTiledMap.DefaultTileSize;
+
 	internal override Transform GetTargetTransform()
 	{
 		var transform = WorldTransform;
@@ -48,24 +51,33 @@ public partial class Terrain
 		var heightScale = Storage.TerrainHeight / ushort.MaxValue;
 
 		// Extract base texture IDs from the compact format
-		var surfaceMap = ArrayPool<byte>.Shared.Rent( Storage.ControlMap.Length );
+		int resolution = Storage.Resolution;
+		var surfaceMap = ArrayPool<byte>.Shared.Rent( resolution * resolution );
+		var block = ArrayPool<uint>.Shared.Rent( SurfaceBlockSize * SurfaceBlockSize );
 		try
 		{
 			// The pool can return extra capacity; only initialized entries belong to the heightfield.
-			var materials = surfaceMap.AsSpan( 0, Storage.ControlMap.Length );
-			for ( int i = 0; i < materials.Length; i++ )
-			{
-				var material = new CompactTerrainMaterial( Storage.ControlMap[i] );
+			var materials = surfaceMap.AsSpan( 0, resolution * resolution );
 
-				// If marked as a hole, use 255
-				if ( material.IsHole )
+			// A block at a time, which is a tile of a terrain loaded from a tiled file, so the control map is never inflated whole
+			for ( int top = 0; top < resolution; top += SurfaceBlockSize )
+			{
+				for ( int left = 0; left < resolution; left += SurfaceBlockSize )
 				{
-					materials[i] = 255;
-				}
-				else
-				{
-					// Use the base texture ID
-					materials[i] = material.BaseTextureId;
+					int width = Math.Min( SurfaceBlockSize, resolution - left );
+					int height = Math.Min( SurfaceBlockSize, resolution - top );
+					Storage.ReadControlRegion( left, top, width, height, block, 0, width );
+
+					for ( int y = 0; y < height; y++ )
+					{
+						for ( int x = 0; x < width; x++ )
+						{
+							var material = new CompactTerrainMaterial( block[y * width + x] );
+
+							// If marked as a hole, use 255, otherwise the base texture ID
+							materials[(top + y) * resolution + left + x] = material.IsHole ? (byte)255 : material.BaseTextureId;
+						}
+					}
 				}
 			}
 
@@ -84,6 +96,7 @@ public partial class Terrain
 		finally
 		{
 			ArrayPool<byte>.Shared.Return( surfaceMap );
+			ArrayPool<uint>.Shared.Return( block );
 		}
 
 		yield return _shape;

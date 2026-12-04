@@ -51,6 +51,8 @@ public partial class Terrain
 
 	long _controlStreamTicks;
 	int _controlStreamFrames;
+	long _controlTileLoadTicks;
+	int _controlTileLoads;
 
 	bool ShouldStreamControlMap()
 	{
@@ -105,42 +107,50 @@ public partial class Terrain
 	internal static int ControlTilesPerSide( int res ) => (res + ControlTileSize - 1) / ControlTileSize;
 
 	/// <summary>
-	/// Copies a tile and its one texel border out of a control map of res² texels into destination, (tile size + 2)² texels.
+	/// Reads a tile and its one texel border out of the storage's control map into destination, (tile size + 2)² texels.
 	/// Past the terrain's edge the border repeats the edge, as clamping the single texture did.
 	/// </summary>
-	internal static void ReadControlTile( uint[] source, int res, int tile, uint[] destination )
+	internal static void ReadControlTile( TerrainStorage storage, int tile, uint[] destination )
 	{
+		int res = storage.Resolution;
 		int side = ControlTileSize + 2;
 		int tilesPerSide = ControlTilesPerSide( res );
 		int x0 = tile % tilesPerSide * ControlTileSize - 1;
 		int y0 = tile / tilesPerSide * ControlTileSize - 1;
 
-		for ( int y = 0; y < side; y++ )
+		// The part of the window inside the terrain is read, and the border outside it copied from the edge
+		int left = Math.Max( x0, 0 ), right = Math.Min( x0 + side, res );
+		int top = Math.Max( y0, 0 ), bottom = Math.Min( y0 + side, res );
+		int dx = left - x0, dy = top - y0, width = right - left, height = bottom - top;
+
+		storage.ReadControlRegion( left, top, width, height, destination, dy * side + dx, side );
+
+		for ( int y = dy; y < dy + height; y++ )
 		{
-			int row = Math.Clamp( y0 + y, 0, res - 1 ) * res;
-			int dest = y * side;
-
-			destination[dest] = source[row + Math.Max( x0, 0 )];
-
-			// The tile's own texels, fewer in the last one
-			int own = Math.Min( ControlTileSize, res - (x0 + 1) );
-			source.AsSpan( row + x0 + 1, own ).CopyTo( destination.AsSpan( dest + 1, own ) );
-
-			// The right border: the next tile's first texel, or the edge repeated
-			for ( int x = 1 + own; x < side; x++ )
-				destination[dest + x] = source[row + Math.Min( x0 + x, res - 1 )];
+			int row = y * side;
+			for ( int x = 0; x < dx; x++ )
+				destination[row + x] = destination[row + dx];
+			for ( int x = dx + width; x < side; x++ )
+				destination[row + x] = destination[row + dx + width - 1];
 		}
+
+		for ( int y = 0; y < dy; y++ )
+			Array.Copy( destination, dy * side, destination, y * side, side );
+		for ( int y = dy + height; y < side; y++ )
+			Array.Copy( destination, (dy + height - 1) * side, destination, y * side, side );
 	}
 
 	ReadOnlySpan<uint> ReadControlTile( int tile )
 	{
 		_tileScratch ??= new uint[(ControlTileSize + 2) * (ControlTileSize + 2)];
-		ReadControlTile( Storage.ControlMap, Storage.Resolution, tile, _tileScratch );
+		ReadControlTile( Storage, tile, _tileScratch );
 		return _tileScratch;
 	}
 
 	void LoadControlTile( int tile )
 	{
+		long start = System.Diagnostics.Stopwatch.GetTimestamp();
+
 		int side = ControlTileSize + 2;
 		var texture = Texture.Create( side, side, ImageFormat.R32_UINT )
 			.WithData( ReadControlTile( tile ) )
@@ -151,6 +161,9 @@ public partial class Terrain
 		_controlTable[tile] = (uint)texture.Index;
 		_residentTiles++;
 		_controlTableDirty = true;
+
+		_controlTileLoads++;
+		_controlTileLoadTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start;
 	}
 
 	void EvictControlTile( int tile )
@@ -240,7 +253,7 @@ public partial class Terrain
 
 		long resolution = Storage.Resolution;
 		double oneTexture = resolution * resolution * 4 / Mb;
-		double cpuArray = Storage.ControlMap.Length * 4L / Mb;
+		double cpuArray = Storage.ControlMapIsTiled ? 0 : resolution * resolution * 4L / Mb;
 		double heightGpu = GpuBytes( HeightMap ) / Mb;
 
 		if ( ControlStreamed )
@@ -249,7 +262,10 @@ public partial class Terrain
 			double updateMs = _controlStreamFrames > 0 ? _controlStreamTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _controlStreamFrames : 0;
 			_controlStreamTicks = 0;
 			_controlStreamFrames = 0;
-			Log.Info( $"[terrain control] streamed {resolution}²: {_residentTiles}/{_controlTiles.Length} tiles, gpu {gpu:0.0} MB (one texture {oneTexture:0.0} MB), cpu array {cpuArray:0.0} MB, heightmap gpu {heightGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB, stream update {updateMs:0.000} ms/frame" );
+			double loadMs = _controlTileLoads > 0 ? _controlTileLoadTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _controlTileLoads : 0;
+			Log.Info( $"[terrain control] streamed {resolution}²: {_residentTiles}/{_controlTiles.Length} tiles, gpu {gpu:0.0} MB (one texture {oneTexture:0.0} MB), cpu array {cpuArray:0.0} MB{(Storage.ControlMapIsTiled ? " (tiles only)" : "")}, heightmap gpu {heightGpu:0.0} MB, gc heap {GC.GetTotalMemory( false ) / Mb:0} MB, working set {Environment.WorkingSet / Mb:0} MB, stream update {updateMs:0.000} ms/frame, {_controlTileLoads} tile loads at {loadMs:0.00} ms" );
+			_controlTileLoads = 0;
+			_controlTileLoadTicks = 0;
 		}
 		else
 		{

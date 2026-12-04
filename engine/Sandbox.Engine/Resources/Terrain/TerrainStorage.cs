@@ -139,6 +139,29 @@ public partial class TerrainStorage : GameResource
 	}
 
 	/// <summary>
+	/// Reads a rectangle of the control map, which has to be inside it, into <paramref name="destination"/>. A terrain loaded
+	/// from a tiled file reads only the tiles the rectangle touches: nothing here inflates the whole control map.
+	/// </summary>
+	internal void ReadControlRegion( int x, int y, int width, int height, uint[] destination, int destinationOffset, int destinationStride )
+		=> Maps.ReadSplatRegion( x, y, width, height, destination, destinationOffset, destinationStride );
+
+	/// <summary>One texel of the control map, without inflating it.</summary>
+	internal uint ReadControlTexel( int x, int y )
+	{
+		var texel = new uint[1];
+		Maps.ReadSplatRegion( x, y, 1, 1, texel, 0, 1 );
+		return texel[0];
+	}
+
+	/// <summary>True while the control map is held only as stored tiles, not as an array.</summary>
+	internal bool ControlMapIsTiled => Maps.SplatIsTiled;
+
+	/// <summary>True when there is a control map to read, which doesn't inflate it.</summary>
+	internal bool HasControlMap => Maps.SplatMapLength > 0;
+
+	internal long CountControlHoles() => Maps.CountSplatHoles();
+
+	/// <summary>
 	/// The control map reduced to one texel per <paramref name="decimation"/>² block, for drawing ground whose tiles aren't loaded.
 	/// Read from the file when it was saved with one, so the control map itself isn't inflated for it.
 	/// </summary>
@@ -334,7 +357,7 @@ public partial class TerrainStorage : GameResource
 		/// Reads a rectangle of the control map, which has to be inside it, without inflating the whole map when it's still
 		/// stored in tiles.
 		/// </summary>
-		public void ReadSplatRegion( int x, int y, int width, int height, uint[] destination, int destinationStride )
+		public void ReadSplatRegion( int x, int y, int width, int height, uint[] destination, int destinationOffset, int destinationStride )
 		{
 			EnsureLoaded();
 
@@ -344,13 +367,38 @@ public partial class TerrainStorage : GameResource
 
 			if ( tiles is not null )
 			{
-				tiles.ReadRegion( x, y, width, height, destination, destinationStride );
+				tiles.ReadRegion( x, y, width, height, destination, destinationOffset, destinationStride );
 				return;
 			}
 
 			int res = (int)MathF.Round( MathF.Sqrt( array.Length ) );
 			for ( int row = 0; row < height; row++ )
-				Array.Copy( array, (y + row) * res + x, destination, row * destinationStride, width );
+				Array.Copy( array, (y + row) * res + x, destination, destinationOffset + row * destinationStride, width );
+		}
+
+		/// <summary>True while the control map is only the stored tiles, with no array inflated.</summary>
+		public bool SplatIsTiled
+		{
+			get { EnsureLoaded(); lock ( _arrayLock ) return _splatTiles is not null; }
+		}
+
+		/// <summary>How many control texels are holes, counted tile by tile when the map is still stored as tiles.</summary>
+		public long CountSplatHoles()
+		{
+			EnsureLoaded();
+
+			TerrainTiledMap tiles;
+			uint[] array;
+			lock ( _arrayLock ) { tiles = _splatTiles; array = _splatMap; }
+
+			if ( tiles is not null )
+				return tiles.CountWhere( packed => new CompactTerrainMaterial( packed ).IsHole );
+
+			long count = 0;
+			foreach ( var packed in array )
+				if ( new CompactTerrainMaterial( packed ).IsHole ) count++;
+
+			return count;
 		}
 
 		/// <summary>

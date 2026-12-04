@@ -39,6 +39,20 @@ public partial class Terrain
 	{
 		int res = Storage.Resolution;
 
+		// A terrain still held as tiles is counted without inflating its control map. It has no per row counts until
+		// something edits it, and that is when they're made, from the array.
+		if ( region.Width >= res && region.Height >= res && Storage.ControlMapIsTiled )
+		{
+			_rowHoleCounts = null;
+			_holeCount = (int)Storage.CountControlHoles();
+			_hasHoles = _holeCount > 0;
+
+			if ( _so.IsValid() )
+				_so.Attributes.Set( "TerrainHasHoles", _hasHoles );
+
+			return;
+		}
+
 		if ( _rowHoleCounts?.Length != res )
 		{
 			_rowHoleCounts = new int[res];
