@@ -290,6 +290,100 @@ public class TerrainComponentTest
 	}
 
 	/// <summary>
+	/// A tiled map decodes to what was encoded, tile by tile and as a rectangle across tile borders, and a tile of one value
+	/// is stored as that value alone. The resolution isn't a multiple of the tile size, so the last tiles are partial.
+	/// </summary>
+	[TestMethod]
+	public void TiledMapRoundTripsWholeAndByRegion()
+	{
+		const int res = 1100;
+		var source = new uint[res * res];
+		for ( int y = 0; y < res; y++ )
+			for ( int x = 0; x < res; x++ )
+				source[y * res + x] = x < 512 && y < 512 ? 7u : (uint)(x * 31 + y * 17);
+
+		var map = TerrainTiledMap.Encode( source );
+		Assert.AreEqual( 9, map.TileCount );
+		Assert.IsTrue( map.IsUniform( 0 ), "The first tile is one value" );
+		Assert.AreEqual( 7u, map.UniformValue( 0 ) );
+		Assert.IsFalse( map.IsUniform( 1 ) );
+
+		var stream = ByteStream.Create( map.SerializedLength );
+		map.Write( ref stream );
+		Assert.AreEqual( map.SerializedLength, stream.ToArray().Length, "SerializedLength is what Write adds" );
+
+		var reader = ByteStream.CreateReader( stream.ToArray() );
+		var read = TerrainTiledMap.Read( ref reader );
+		stream.Dispose();
+		reader.Dispose();
+
+		CollectionAssert.AreEqual( source, read.Inflate<uint>() );
+
+		// Spans four tiles, ending inside the partial ones
+		var region = new uint[200 * 150];
+		read.ReadRegion( 450, 480, 200, 150, region, 200 );
+		for ( int y = 0; y < 150; y++ )
+			for ( int x = 0; x < 200; x++ )
+				Assert.AreEqual( source[(480 + y) * res + 450 + x], region[y * 200 + x] );
+
+		var corner = new uint[60 * 60];
+		read.ReadRegion( res - 60, res - 60, 60, 60, corner, 60 );
+		Assert.AreEqual( source[(res - 1) * res + res - 1], corner[60 * 60 - 1] );
+	}
+
+	/// <summary>
+	/// A flat, single-material terrain is a few uniform tiles: saving it costs next to nothing however big it is.
+	/// </summary>
+	[TestMethod]
+	public void UntouchedTerrainSavesAlmostNothing()
+	{
+		var storage = new TerrainStorage();
+		storage.SetResolution( 2048 );
+		storage.Serialize();
+
+		Assert.IsTrue( storage.BinaryData.Length < 20000, $"A uniform 2048² terrain saved as {storage.BinaryData.Length} bytes" );
+	}
+
+	/// <summary>
+	/// A block of the overview keeps the two materials covering most of it, mixed by their share, where picking one texel
+	/// would show whichever one that texel happened to be. It's saved with the terrain and read back without the control map.
+	/// </summary>
+	[TestMethod]
+	public void ControlOverviewKeepsTheMajorityMaterials()
+	{
+		const int res = 64, d = 16;
+		var control = new uint[res * res];
+		control.AsSpan().Fill( new CompactTerrainMaterial( 9 ).Packed );
+
+		// Block (0, 0): three quarters material 3, a quarter material 5
+		for ( int y = 0; y < d; y++ )
+			for ( int x = 0; x < d; x++ )
+				control[y * res + x] = new CompactTerrainMaterial( (byte)(x < d / 4 ? 5 : 3) ).Packed;
+
+		var overview = TerrainControlOverview.Build( control, res, d );
+		Assert.AreEqual( 16, overview.Length );
+
+		var mixed = new CompactTerrainMaterial( overview[0] );
+		Assert.AreEqual( 3, mixed.BaseTextureId );
+		Assert.AreEqual( 5, mixed.OverlayTextureId );
+		Assert.AreEqual( 64.0, (double)mixed.BlendFactor, 1.0 );
+
+		var plain = new CompactTerrainMaterial( overview[1] );
+		Assert.AreEqual( 9, plain.BaseTextureId );
+		Assert.AreEqual( 0, plain.BlendFactor );
+
+		var storage = new TerrainStorage();
+		storage.SetResolution( res );
+		storage.ControlMap = control;
+		var json = storage.Serialize().ToJsonString();
+
+		var loaded = new TerrainStorage();
+		loaded.BinaryData = storage.BinaryData;
+		loaded.LoadFromJson( json );
+		CollectionAssert.AreEqual( overview, loaded.GetControlOverview( d ) );
+	}
+
+	/// <summary>
 	/// Terrain component defaults and property clamps, exercised on a disabled component so
 	/// no scene object or GPU resources are touched: it is always a concave static collider,
 	/// shadows default to Off (unlike ModelRenderer), the clipmap properties clamp to their

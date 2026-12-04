@@ -56,6 +56,13 @@ public abstract class BlobData
 	protected virtual void ReadSummary( ref Reader reader ) { }
 
 	/// <summary>
+	/// For <see cref="LoadOnDemand"/> blobs: whether stored data of this version can wait for <see cref="EnsureLoaded"/>.
+	/// Older data is then brought up by <see cref="Upgrade"/> at that point. By default only current data waits and older
+	/// data is loaded right away.
+	/// </summary>
+	protected virtual bool CanDefer( int dataVersion ) => dataVersion == Version;
+
+	/// <summary>
 	/// False while a <see cref="LoadOnDemand"/> blob still holds its stored data undeserialized.
 	/// </summary>
 	protected bool IsLoaded => _pending is null;
@@ -89,7 +96,7 @@ public abstract class BlobData
 
 	/// <summary>
 	/// Keeps <paramref name="data"/> (version prefix + payload) to deserialize on first use, if this blob
-	/// loads on demand and the data is current. Data that needs upgrading is loaded right away.
+	/// loads on demand and <see cref="CanDefer"/> takes its version. Other data is loaded right away.
 	/// </summary>
 	internal bool TryDeferLoad( byte[] data )
 	{
@@ -100,7 +107,7 @@ public abstract class BlobData
 		try
 		{
 			int dataVersion = stream.Read<int>();
-			if ( dataVersion != Version )
+			if ( !CanDefer( dataVersion ) )
 				return false;
 
 			var reader = new Reader { Stream = stream, DataVersion = dataVersion };

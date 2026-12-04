@@ -132,7 +132,17 @@ public partial class TerrainStorage : GameResource
 	/// <summary>
 	/// Records a change made in place, which the setters below don't see.
 	/// </summary>
-	public void MapsChanged() => MapsRevision++;
+	public void MapsChanged()
+	{
+		Maps.InvalidateOverview();
+		MapsRevision++;
+	}
+
+	/// <summary>
+	/// The control map reduced to one texel per <paramref name="decimation"/>² block, for drawing ground whose tiles aren't loaded.
+	/// Read from the file when it was saved with one, so the control map itself isn't inflated for it.
+	/// </summary>
+	internal uint[] GetControlOverview( int decimation ) => Maps.GetControlOverview( Resolution, decimation );
 
 	[JsonIgnore, Hide]
 	public ushort[] HeightMap
@@ -242,32 +252,106 @@ public partial class TerrainStorage : GameResource
 	/// </summary>
 	private class TerrainMapBlob : BlobData
 	{
-		public override int Version => 1;
+		// 1: each map one deflated array. 2: each map in tiles, uniform ones as a value, and the control map's overview.
+		public override int Version => 2;
 
 		// Every terrain asset loads at startup, but only the ones a scene uses need their maps:
 		// inflated, each costs Resolution² elements. Keep the stored data until first access.
 		protected override bool LoadOnDemand => true;
 
+		// Terrains saved before tiling wait for first use too, and are upgraded then
+		protected override bool CanDefer( int dataVersion ) => dataVersion is 1 or 2;
+
 		ushort[] _heightMap = Array.Empty<ushort>();
 		uint[] _splatMap = Array.Empty<uint>();
 		int _storedHeightMapLength, _storedSplatMapLength;
 
+		// A map as stored, until its array is asked for. Saving writes it back as it is and tiles can be read out of it
+		// without inflating the rest. Asking for the array drops it: the array is what gets edited from then on.
+		TerrainTiledMap _heightTiles, _splatTiles;
+
+		uint[] _overview;
+		int _overviewDecimation;
+		bool _overviewStale;
+
+		readonly object _arrayLock = new();
+
 		// Deserialize assigns the fields directly - it runs inside EnsureLoaded
 		public ushort[] HeightMap
 		{
-			get { EnsureLoaded(); return _heightMap; }
-			set { EnsureLoaded(); _heightMap = value; }
+			get { EnsureLoaded(); return Materialize( ref _heightMap, ref _heightTiles ); }
+			set { EnsureLoaded(); lock ( _arrayLock ) { _heightMap = value; _heightTiles = null; } }
 		}
 
 		public uint[] SplatMap
 		{
-			get { EnsureLoaded(); return _splatMap; }
-			set { EnsureLoaded(); _splatMap = value; }
+			get { EnsureLoaded(); return Materialize( ref _splatMap, ref _splatTiles ); }
+			set { EnsureLoaded(); lock ( _arrayLock ) { _splatMap = value; _splatTiles = null; _overviewStale = true; } }
+		}
+
+		T[] Materialize<T>( ref T[] array, ref TerrainTiledMap tiles ) where T : unmanaged
+		{
+			lock ( _arrayLock )
+			{
+				if ( tiles is not null )
+				{
+					array = tiles.Inflate<T>();
+					tiles = null;
+				}
+
+				return array ??= Array.Empty<T>();
+			}
 		}
 
 		/// <summary>Element counts, without loading the maps.</summary>
-		public int HeightMapLength => IsLoaded ? _heightMap?.Length ?? 0 : _storedHeightMapLength;
-		public int SplatMapLength => IsLoaded ? _splatMap?.Length ?? 0 : _storedSplatMapLength;
+		public int HeightMapLength => IsLoaded ? _heightTiles?.Length ?? _heightMap?.Length ?? 0 : _storedHeightMapLength;
+		public int SplatMapLength => IsLoaded ? _splatTiles?.Length ?? _splatMap?.Length ?? 0 : _storedSplatMapLength;
+
+		/// <summary>The control map changed, or may have: the overview has to be made again before it's used.</summary>
+		public void InvalidateOverview() => _overviewStale = true;
+
+		/// <summary>
+		/// The control map at one texel per <paramref name="decimation"/>² block (<see cref="TerrainControlOverview"/>). A stored
+		/// one is used as is, so a terrain that hasn't been edited doesn't have its control map inflated for it.
+		/// </summary>
+		public uint[] GetControlOverview( int resolution, int decimation )
+		{
+			EnsureLoaded();
+
+			lock ( _arrayLock )
+			{
+				if ( _overview is not null && !_overviewStale && _overviewDecimation == decimation )
+					return _overview;
+
+				_overview = TerrainControlOverview.Build( Materialize( ref _splatMap, ref _splatTiles ), resolution, decimation );
+				_overviewDecimation = decimation;
+				_overviewStale = false;
+				return _overview;
+			}
+		}
+
+		/// <summary>
+		/// Reads a rectangle of the control map, which has to be inside it, without inflating the whole map when it's still
+		/// stored in tiles.
+		/// </summary>
+		public void ReadSplatRegion( int x, int y, int width, int height, uint[] destination, int destinationStride )
+		{
+			EnsureLoaded();
+
+			TerrainTiledMap tiles;
+			uint[] array;
+			lock ( _arrayLock ) { tiles = _splatTiles; array = _splatMap; }
+
+			if ( tiles is not null )
+			{
+				tiles.ReadRegion( x, y, width, height, destination, destinationStride );
+				return;
+			}
+
+			int res = (int)MathF.Round( MathF.Sqrt( array.Length ) );
+			for ( int row = 0; row < height; row++ )
+				Array.Copy( array, (y + row) * res + x, destination, row * destinationStride, width );
+		}
 
 		/// <summary>
 		/// A blob holding already deflate-compressed maps, each <paramref name="length"/> elements once
@@ -279,10 +363,10 @@ public partial class TerrainStorage : GameResource
 			try
 			{
 				var blob = new TerrainMapBlob();
-				stream.Write( blob.Version );
+				stream.Write( 1 ); // the flat format, upgraded when it's used
 				stream.Write( 2 ); // map_count
-				WriteMap( ref stream, "heightmap", sizeof( ushort ), length, heightMap );
-				WriteMap( ref stream, "splatmap", sizeof( uint ), length, splatMap );
+				WriteFlatMap( ref stream, "heightmap", sizeof( ushort ), length, heightMap );
+				WriteFlatMap( ref stream, "splatmap", sizeof( uint ), length, splatMap );
 
 				if ( !blob.TryDeferLoad( stream.ToArray() ) )
 					throw new InvalidOperationException( "TerrainMapBlob always loads on demand" );
@@ -295,21 +379,56 @@ public partial class TerrainStorage : GameResource
 			}
 		}
 
-		// BlobData — binary serialization into the _d sidecar / scene_d file
-		public override void Serialize( ref Writer writer )
-		{
-			writer.Stream.Write( 2 ); // map_count
-			WriteMap( ref writer.Stream, "heightmap", sizeof( ushort ), _heightMap.Length, Compress<ushort>( _heightMap ) );
-			WriteMap( ref writer.Stream, "splatmap", sizeof( uint ), _splatMap.Length, Compress<uint>( _splatMap ) );
-		}
-
-		static void WriteMap( ref ByteStream stream, string name, byte elementSize, int length, byte[] compressed )
+		static void WriteFlatMap( ref ByteStream stream, string name, byte elementSize, int length, byte[] compressed )
 		{
 			stream.Write( name );
 			stream.Write( elementSize );
 			stream.Write( length );
 			stream.Write( compressed.Length );
 			stream.Write( compressed );
+		}
+
+		// Each entry of a tiled blob: name, element size, the payload's length, the payload. A name nobody here knows is skipped
+		static void WriteEntry( ref ByteStream stream, string name, byte elementSize, int payloadLength )
+		{
+			stream.Write( name );
+			stream.Write( elementSize );
+			stream.Write( payloadLength );
+		}
+
+		// BlobData — binary serialization into the _d sidecar / scene_d file
+		public override void Serialize( ref Writer writer )
+		{
+			TerrainTiledMap height, splat;
+			uint[] overview = null;
+			int overviewDecimation = Terrain.ControlOverviewDecimation;
+
+			lock ( _arrayLock )
+			{
+				height = _heightTiles ?? TerrainTiledMap.Encode( _heightMap );
+				splat = _splatTiles ?? TerrainTiledMap.Encode( _splatMap );
+
+				if ( splat.Resolution % overviewDecimation == 0 )
+					overview = GetControlOverview( splat.Resolution, overviewDecimation );
+			}
+
+			writer.Stream.Write( overview is null ? 2 : 3 ); // map_count
+
+			WriteEntry( ref writer.Stream, "heightmap", sizeof( ushort ), height.SerializedLength );
+			height.Write( ref writer.Stream );
+
+			WriteEntry( ref writer.Stream, "splatmap", sizeof( uint ), splat.SerializedLength );
+			splat.Write( ref writer.Stream );
+
+			if ( overview is not null )
+			{
+				var compressed = Compress<uint>( overview );
+				WriteEntry( ref writer.Stream, "splatoverview", sizeof( uint ), 12 + compressed.Length );
+				writer.Stream.Write( overviewDecimation );
+				writer.Stream.Write( overview.Length );
+				writer.Stream.Write( compressed.Length );
+				writer.Stream.Write( compressed );
+			}
 		}
 
 		protected override void ReadSummary( ref Reader reader )
@@ -320,16 +439,41 @@ public partial class TerrainStorage : GameResource
 			{
 				var name = reader.Stream.Read<string>();
 				reader.Stream.Read<byte>(); // elementSize
-				int length = reader.Stream.Read<int>();
-				int compressedLength = reader.Stream.Read<int>();
-				reader.Stream.Position += compressedLength;
 
-				if ( name == "heightmap" ) _storedHeightMapLength = length;
-				else if ( name == "splatmap" ) _storedSplatMapLength = length;
+				if ( reader.DataVersion == 1 )
+				{
+					int length = reader.Stream.Read<int>();
+					int compressedLength = reader.Stream.Read<int>();
+					reader.Stream.Position += compressedLength;
+
+					if ( name == "heightmap" ) _storedHeightMapLength = length;
+					else if ( name == "splatmap" ) _storedSplatMapLength = length;
+				}
+				else
+				{
+					int payloadLength = reader.Stream.Read<int>();
+					int payloadStart = reader.Stream.Position;
+
+					if ( name is "heightmap" or "splatmap" )
+					{
+						int resolution = reader.Stream.Read<int>();
+						if ( name == "heightmap" ) _storedHeightMapLength = resolution * resolution;
+						else _storedSplatMapLength = resolution * resolution;
+					}
+
+					reader.Stream.Position = payloadStart + payloadLength;
+				}
 			}
 		}
 
-		public override void Deserialize( ref Reader reader )
+		public override void Upgrade( ref Reader reader, int fromVersion )
+		{
+			if ( fromVersion == 1 ) DeserializeFlat( ref reader );
+			else Deserialize( ref reader );
+		}
+
+		// The flat format: each map one deflated array
+		void DeserializeFlat( ref Reader reader )
 		{
 			int mapCount = reader.Stream.Read<int>();
 
@@ -352,6 +496,43 @@ public partial class TerrainStorage : GameResource
 						break;
 						// Unknown map type: skip (forward compatibility)
 				}
+			}
+		}
+
+		public override void Deserialize( ref Reader reader )
+		{
+			int mapCount = reader.Stream.Read<int>();
+
+			for ( int i = 0; i < mapCount; i++ )
+			{
+				var name = reader.Stream.Read<string>();
+				reader.Stream.Read<byte>(); // elementSize (informational)
+				int payloadLength = reader.Stream.Read<int>();
+				int payloadStart = reader.Stream.Position;
+
+				switch ( name )
+				{
+					case "heightmap":
+						_heightTiles = TerrainTiledMap.Read( ref reader.Stream );
+						_heightMap = null;
+						break;
+					case "splatmap":
+						_splatTiles = TerrainTiledMap.Read( ref reader.Stream );
+						_splatMap = null;
+						break;
+					case "splatoverview":
+						_overviewDecimation = reader.Stream.Read<int>();
+						int length = reader.Stream.Read<int>();
+						int compressedLength = reader.Stream.Read<int>();
+						var compressed = new byte[compressedLength];
+						reader.Stream.Read( compressed, 0, compressedLength );
+						_overview = Decompress<uint>( compressed ).ToArray();
+						_overviewStale = _overview.Length != length;
+						break;
+				}
+
+				// Whatever was read, the next entry starts after this one's payload: a name nobody here knows is skipped
+				reader.Stream.Position = payloadStart + payloadLength;
 			}
 		}
 

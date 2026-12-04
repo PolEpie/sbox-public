@@ -100,23 +100,7 @@ public partial class Terrain
 		_residentTiles = 0;
 	}
 
-	uint[] BuildControlOverview()
-	{
-		int res = Storage.Resolution;
-		int d = ControlOverviewDecimation;
-		int n = res / d;
-
-		var source = Storage.ControlMap;
-		var overview = new uint[n * n];
-		for ( int y = 0; y < n; y++ )
-		{
-			int row = (y * d + d / 2) * res + d / 2;
-			for ( int x = 0; x < n; x++ )
-				overview[y * n + x] = source[row + x * d];
-		}
-
-		return overview;
-	}
+	uint[] BuildControlOverview() => Storage.GetControlOverview( ControlOverviewDecimation );
 
 	internal static int ControlTilesPerSide( int res ) => (res + ControlTileSize - 1) / ControlTileSize;
 
