@@ -938,4 +938,40 @@ public class TerrainComponentTest
 		go.Destroy();
 		scene.ProcessDeletes();
 	}
+
+	/// <summary>
+	/// A streamed control map tile carries a one texel border from its neighbours so a bilinear gather never leaves it.
+	/// At the terrain's edge the border repeats the edge texel, as clamping the whole texture did, and the last tile is
+	/// partial when the resolution isn't a multiple of the tile size.
+	/// </summary>
+	[TestMethod]
+	public void ControlTileKeepsItsNeighboursBorder()
+	{
+		const int res = 1024;
+		const int tile = Terrain.ControlTileSize;
+		const int side = tile + 2;
+
+		var source = new uint[res * res];
+		for ( int i = 0; i < source.Length; i++ ) source[i] = (uint)i;
+
+		uint At( int x, int y ) => source[Math.Clamp( y, 0, res - 1 ) * res + Math.Clamp( x, 0, res - 1 )];
+
+		var destination = new uint[side * side];
+
+		// 1024 texels are 4.03 tiles: the fifth is nearly all border
+		var tilesPerSide = Terrain.ControlTilesPerSide( res );
+		Assert.AreEqual( 5, tilesPerSide );
+
+		// Every texel of a corner tile, an edge tile, an interior tile and the partial ones is the clamped texel at its place in the control map
+		foreach ( var (tileX, tileY) in new[] { (0, 0), (4, 4), (1, 0), (2, 2), (4, 1), (3, 4) } )
+		{
+			Terrain.ReadControlTile( source, res, tileY * tilesPerSide + tileX, destination );
+
+			for ( int y = 0; y < side; y++ )
+			{
+				for ( int x = 0; x < side; x++ )
+					Assert.AreEqual( At( tileX * tile + x - 1, tileY * tile + y - 1 ), destination[y * side + x], $"tile ({tileX}, {tileY}) texel ({x}, {y})" );
+			}
+		}
+	}
 }

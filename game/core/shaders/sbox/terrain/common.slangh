@@ -29,6 +29,14 @@ struct TerrainStruct
     int samplerindex;
 
     int NormalMapTexture;
+
+    // A streamed control map is tiles of ControlTileSize texels (plus a one texel border) that come and go with the camera:
+    // tiles per side (0 when it's one texture), texels per tile and how much smaller the always-resident overview is.
+    // ControlMapTexture is then the overview
+    int ControlTileCount;
+    int ControlTileSize;
+    int ControlOverviewDecimation;
+    int ControlPadding;
 };
 
 enum TerrainFlags
@@ -62,6 +70,7 @@ int g_nTerrainCount < Attribute( "TerrainCount" ); Default( 0 ); >;
 
 StructuredBuffer<TerrainStruct> g_Terrains < Attribute( "Terrain" ); >;
 StructuredBuffer<TerrainMaterial> g_TerrainMaterials < Attribute( "TerrainMaterials" ); >;
+StructuredBuffer<uint> g_TerrainControlTiles < Attribute( "TerrainControlTiles" ); >;
 
 float2 Terrain_SampleSeamlessUV( float2 uv );
 float2 Terrain_SampleSeamlessUV( float2 uv, out float2x2 uvAngle );
@@ -254,26 +263,83 @@ struct Terrain
         return lerp( baseColor, SrgbGammaToLinear( overlayBcr.rgb ), blend );
     }
 
-    // Gather at the corner computed from the same floor as the weights so fixed-point rounding selects the same quad.
-    // Compare packed texels as uints because their float bit patterns can flush to zero.
-    static uint4 GatherControlQuad( float2 uv, out float4 weights )
+    // The control map's size in texels. The bound texture is the smaller overview when it's streamed.
+    static float2 ControlSize()
     {
-        Texture2D tControlMap = GetControlMap();
-        float2 texSize = TextureDimensions2D( tControlMap, 0 );
+        float2 size = TextureDimensions2D( GetControlMap(), 0 );
+        if ( Get().ControlTileCount > 0 )
+            size *= Get().ControlOverviewDecimation;
 
-        float2 pixelUV = uv * texSize - 0.5;
+        return size;
+    }
+
+    // The resident texture of the tile a texel is in, 0 when it isn't resident, and the texel its top left border is at
+    static uint ControlTileTexture( int2 texel, out int2 origin )
+    {
+        int2 tile = texel / Get().ControlTileSize;
+        origin = tile * Get().ControlTileSize - 1;
+        return g_TerrainControlTiles[tile.y * Get().ControlTileCount + tile.x];
+    }
+
+    // The packed control texel at a 0-1 uv, the nearest one like a point sample
+    static uint LoadControl( float2 uv )
+    {
+        float2 size = ControlSize();
+        int2 texel = clamp( int2( floor( uv * size ) ), int2( 0, 0 ), int2( size ) - 1 );
+
+        if ( Get().ControlTileCount > 0 )
+        {
+            int2 origin;
+            uint tileTexture = ControlTileTexture( texel, origin );
+            if ( tileTexture != 0 )
+                return asuint( Bindless::GetTexture2D( tileTexture ).Load( int3( texel - origin, 0 ) ).r );
+
+            return asuint( GetControlMap().Load( int3( texel / Get().ControlOverviewDecimation, 0 ) ).r );
+        }
+
+        return asuint( GetControlMap().Load( int3( texel, 0 ) ).r );
+    }
+
+    static float4 BilinearWeights( float2 pixelUV )
+    {
         float2 fracUV = frac( pixelUV );
-
-        weights = float4(
+        return float4(
             (1.0 - fracUV.x) * (1.0 - fracUV.y),
             fracUV.x * (1.0 - fracUV.y),
             (1.0 - fracUV.x) * fracUV.y,
             fracUV.x * fracUV.y
         );
+    }
+
+    // Gather at the corner computed from the same floor as the weights so fixed-point rounding selects the same quad.
+    // Compare packed texels as uints because their float bit patterns can flush to zero.
+    static uint4 GatherControlQuad( float2 uv, out float4 weights )
+    {
+        float2 size = ControlSize();
+        float2 pixelUV = uv * size - 0.5;
+        weights = BilinearWeights( pixelUV );
 
         // Gather returns w=(0,0) z=(1,0) x=(0,1) y=(1,1); reorder to match the weights
-        float2 gatherUV = ( floor( pixelUV ) + 1.0 ) / texSize;
-        return asuint( tControlMap.GatherRed( g_sPointClamp, gatherUV ).wzxy );
+        if ( Get().ControlTileCount > 0 )
+        {
+            // The tile's border holds the neighbours' texels, so the quad is always inside the tile it starts in
+            int2 origin;
+            uint tileTexture = ControlTileTexture( clamp( int2( floor( uv * size ) ), int2( 0, 0 ), int2( size ) - 1 ), origin );
+            if ( tileTexture != 0 )
+            {
+                float2 gatherUV = ( floor( pixelUV ) + 1.0 - origin ) / ( Get().ControlTileSize + 2 );
+                return asuint( Bindless::GetTexture2D( tileTexture ).GatherRed( g_sPointClamp, gatherUV ).wzxy );
+            }
+
+            // Not resident: the overview's quad, blended by where the uv is between the overview's own texels
+            float2 overviewSize = size / Get().ControlOverviewDecimation;
+            float2 overviewPixel = uv * overviewSize - 0.5;
+            weights = BilinearWeights( overviewPixel );
+            return asuint( GetControlMap().GatherRed( g_sPointClamp, ( floor( overviewPixel ) + 1.0 ) / overviewSize ).wzxy );
+        }
+
+        float2 gatherUV = ( floor( pixelUV ) + 1.0 ) / size;
+        return asuint( GetControlMap().GatherRed( g_sPointClamp, gatherUV ).wzxy );
     }
 
     static bool FetchTerrainMaterials( float3 worldPos, out float2 texUV,
@@ -291,8 +357,7 @@ struct Terrain
             return false;
 
         float3 localPos = WorldToLocal( worldPos );
-        Texture2D tControlMap = GetControlMap();
-        float2 texSize = TextureDimensions2D( tControlMap, 0 );
+        float2 texSize = ControlSize();
         float2 uv = localPos.xy / ( texSize * Get().UnitsPerTexel );
 
         if ( any( uv < 0.0 ) || any( uv > 1.0 ) )

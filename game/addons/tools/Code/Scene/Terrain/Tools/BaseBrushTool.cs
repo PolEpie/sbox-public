@@ -231,6 +231,9 @@ public abstract class BaseBrushTool : EditorTool
 
 	protected virtual void OnPaint( Terrain terrain, TerrainPaintParameters paint )
 	{
+		// The control map is tiles that stream with the camera: nothing to paint into, this sculpt writes holes into it
+		if ( terrain.IsControlMapStreamed ) return;
+
 		int size = (int)Math.Floor( paint.BrushSettings.Size * 2.0f / terrain.Storage.TerrainSize * terrain.Storage.Resolution );
 		size = Math.Max( size, 1 );
 

@@ -74,6 +74,7 @@ public sealed partial class Terrain : Collider, Component.ExecuteInEditor
 		NormalMap = null;
 		_normalBakeCs = null;
 		_normalBakeDirty = false;
+		DisposeControlStream();
 	}
 
 	void OnTerrainChanged()
@@ -100,8 +101,22 @@ public sealed partial class Terrain : Collider, Component.ExecuteInEditor
 		if ( cam.IsValid() )
 			_so.UpdateClipCamera( cam.WorldPosition );
 
+		if ( ControlStreamed )
+		{
+			var started = System.Diagnostics.Stopwatch.GetTimestamp();
+			UpdateControlStream( cam.IsValid() ? cam.WorldPosition : WorldPosition );
+			_controlStreamTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+			_controlStreamFrames++;
+		}
+
 		if ( Storage is null )
 			return;
+
+		if ( ControlStats && _controlStatsAge > 1 )
+		{
+			_controlStatsAge = 0;
+			LogControlStats();
+		}
 
 		foreach ( var material in Storage.Materials )
 		{
@@ -255,11 +270,18 @@ public sealed partial class Terrain : Collider, Component.ExecuteInEditor
 			.WithName( "terrain_heightmap" )
 			.Finish();
 
-		ControlMap = Texture.Create( Storage.Resolution, Storage.Resolution, ImageFormat.R32_UINT )
-			.WithData( new ReadOnlySpan<UInt32>( Storage.ControlMap ) )
-			.WithUAVBinding()
-			.WithName( "terrain_controlmap" )
-			.Finish();
+		if ( ShouldStreamControlMap() )
+		{
+			CreateControlStream();
+		}
+		else
+		{
+			ControlMap = Texture.Create( Storage.Resolution, Storage.Resolution, ImageFormat.R32_UINT )
+				.WithData( new ReadOnlySpan<UInt32>( Storage.ControlMap ) )
+				.WithUAVBinding()
+				.WithName( "terrain_controlmap" )
+				.Finish();
+		}
 
 		UpdateHoleState( new RectInt( 0, 0, Storage.Resolution, Storage.Resolution ) );
 		RebakeNormalMap();

@@ -16,26 +16,36 @@ internal sealed partial class BorealisVulkanRenderBackend
 		var all = gpu.ListTextures();
 		var list = new List<ResidentTexture>( all.Count );
 		foreach ( var (info, bytes) in all )
-		{
-			var cube = info.Dimension is TextureDimension.TextureCube or TextureDimension.TextureCubeArray;
-			list.Add( new ResidentTexture(
-				info.Name ?? "",
-				ImageFormatOf( info.Format ) ?? ImageFormat.None,
-				info.Width,
-				info.Height,
-				Math.Max( info.Depth, 1 ),
-				Math.Max( info.Layers, 1 ),
-				Math.Max( info.Mips, 1 ),
-				cube,
-				info.Dimension == TextureDimension.Texture3D,
-				info.Dimension is TextureDimension.Texture2DArray or TextureDimension.TextureCubeArray,
-				(info.Usage & TextureUsage.ColorTarget) != 0,
-				(info.Usage & TextureUsage.DepthTarget) != 0,
-				(info.Usage & TextureUsage.Storage) != 0,
-				info.Samples > 1,
-				bytes ) );
-		}
+			list.Add( Describe( info, bytes ) );
 
 		return list;
+	}
+
+	/// <summary>One texture's residency, without walking the device's textures; null while the device hasn't made it.</summary>
+	internal ResidentTexture? ResidentTextureOf( Texture texture )
+	{
+		if ( !textures.TryGetValue( texture, out var known ) ) return null;
+		return Describe( gpu.InfoOf( known.Handle ), gpu.MemorySizeOf( known.Handle ) );
+	}
+
+	ResidentTexture Describe( TextureInfo info, long bytes )
+	{
+		var cube = info.Dimension is TextureDimension.TextureCube or TextureDimension.TextureCubeArray;
+		return new ResidentTexture(
+			info.Name ?? "",
+			ImageFormatOf( info.Format ) ?? ImageFormat.None,
+			info.Width,
+			info.Height,
+			Math.Max( info.Depth, 1 ),
+			Math.Max( info.Layers, 1 ),
+			Math.Max( info.Mips, 1 ),
+			cube,
+			info.Dimension == TextureDimension.Texture3D,
+			info.Dimension is TextureDimension.Texture2DArray or TextureDimension.TextureCubeArray,
+			(info.Usage & TextureUsage.ColorTarget) != 0,
+			(info.Usage & TextureUsage.DepthTarget) != 0,
+			(info.Usage & TextureUsage.Storage) != 0,
+			info.Samples > 1,
+			bytes );
 	}
 }

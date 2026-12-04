@@ -19,6 +19,8 @@ public class PaintTextureTool : BaseBrushTool
 
 	protected override void OnPaint( Terrain terrain, TerrainPaintParameters paint )
 	{
+		if ( terrain.IsControlMapStreamed ) return;
+
 		int size = (int)Math.Floor( paint.BrushSettings.Size * 2.0f / terrain.Storage.TerrainSize * terrain.Storage.Resolution );
 		size = Math.Max( 1, size );
 

@@ -3456,6 +3456,10 @@ struct TerrainStruct{
   float HeightBlendSharpness;
   int samplerindex;
   int NormalMapTexture;
+  int ControlTileCount;
+  int ControlTileSize;
+  int ControlOverviewDecimation;
+  int ControlPadding;
 };
 enum TerrainFlags{
   NoTile=1
@@ -3486,6 +3490,8 @@ StructuredBuffer<TerrainStruct>g_Terrains<Attribute("Terrain");
 >;
 StructuredBuffer<TerrainMaterial>g_TerrainMaterials<Attribute("TerrainMaterials");
 >;
+StructuredBuffer<uint>g_TerrainControlTiles<Attribute("TerrainControlTiles");
+>;
 float2 Terrain_SampleSeamlessUV(float2 uv);
 float2 Terrain_SampleSeamlessUV(float2 uv,out float2x2 uvAngle);
 #if PROGRAM == VFX_PROGRAM_PS
@@ -3510,6 +3516,10 @@ struct Terrain{
   static float GetBlendFactor(float3 worldPos,float blendLength){...}
   static float3 SampleMaterialColor(float2 texUV,CompactTerrainMaterial material){...}
   static float3 SampleMaterialColor(float2 texUV,CompactTerrainMaterial material,float mipLevel){...}
+  static float2 ControlSize(){...}
+  static uint ControlTileTexture(int2 texel,out int2 origin){...}
+  static uint LoadControl(float2 uv){...}
+  static float4 BilinearWeights(float2 pixelUV){...}
   static uint4 GatherControlQuad(float2 uv,out float4 weights){...}
   static bool FetchTerrainMaterials(float3 worldPos,out float2 texUV,out CompactTerrainMaterial mat00,out CompactTerrainMaterial mat10,out CompactTerrainMaterial mat01,out CompactTerrainMaterial mat11,out float4 weights){...}
   static float3 SampleColor(float3 worldPos){...}

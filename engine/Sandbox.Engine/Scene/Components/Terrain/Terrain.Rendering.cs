@@ -30,6 +30,7 @@ public partial class Terrain
 
 		TerrainBuffer = new( 1 );
 		MaterialsBuffer = new( 64 );
+		ControlTileBuffer ??= new( 1 );
 
 		// GPU allocation can fail (e.g. test runners without a render device)
 		if ( !TerrainBuffer.IsValid || !MaterialsBuffer.IsValid )
@@ -118,8 +119,12 @@ public partial class Terrain
 
 		_so.Attributes.Set( "TerrainHasHoles", _hasHoles );
 
+		// Always bound, a one element stand-in while the control map isn't streamed
+		ControlTileBuffer ??= new( 1 );
+
 		_so.Attributes.Set( "Terrain", TerrainBuffer );
 		_so.Attributes.Set( "TerrainMaterials", MaterialsBuffer );
+		_so.Attributes.Set( "TerrainControlTiles", ControlTileBuffer );
 		TerrainClipmap.GetMorphBand( extentCells, BlockSize, out float morphStartCells, out float morphEndCells );
 		_so.Attributes.Set( "ClipMorphStartCells", morphStartCells );
 		_so.Attributes.Set( "ClipMorphEndCells", morphEndCells );
@@ -131,6 +136,7 @@ public partial class Terrain
 		// We want these accessible globally too, probably
 		Scene.RenderAttributes.Set( "Terrain", TerrainBuffer );
 		Scene.RenderAttributes.Set( "TerrainMaterials", MaterialsBuffer );
+		Scene.RenderAttributes.Set( "TerrainControlTiles", ControlTileBuffer );
 		Scene.RenderAttributes.Set( "TerrainCount", 1 );
 	}
 
@@ -150,6 +156,13 @@ public partial class Terrain
 		public float HeightBlendSharpness;
 		public int SamplerIndex;
 		public int NormalMapTextureID;
+
+		// Streamed control map: tiles per side (0 when the control map is one texture), texels per tile, and the overview texture's
+		// size relative to the control map. ControlMapTextureID is then the always-resident overview texture
+		public int ControlTileCount;
+		public int ControlTileSize;
+		public int ControlOverviewDecimation;
+		public int ControlPadding;
 	}
 
 	[StructLayout( LayoutKind.Sequential )]
@@ -191,13 +204,16 @@ public partial class Terrain
 			Transform = transform,
 			TransformInv = transform.Inverted,
 			HeightMapTextureID = HeightMap?.Index ?? 0,
-			ControlMapTextureID = ControlMap?.Index ?? 0,
+			ControlMapTextureID = ControlMap?.Index ?? _controlOverview?.Index ?? 0,
 			UnitsPerTexel = UnitsPerTexel,
 			HeightScale = Storage.TerrainHeight,
 			HeightBlending = Storage.MaterialSettings.HeightBlendEnabled,
 			HeightBlendSharpness = Storage.MaterialSettings.HeightBlendSharpness,
 			SamplerIndex = SamplerState.GetBindlessIndex( Storage.MaterialSettings.Sampler ),
 			NormalMapTextureID = NormalMap?.Index ?? 0,
+			ControlTileCount = ControlStreamed ? _tilesPerSide : 0,
+			ControlTileSize = ControlTileSize,
+			ControlOverviewDecimation = ControlOverviewDecimation,
 		};
 
 		// Upload to the GPU buffer

@@ -85,7 +85,7 @@ public partial class Terrain
 		// Download anything from the GPU we need
 		if ( flags.HasFlag( SyncFlags.Height ) )
 			HeightMap.GetPixels( regionTuple, 0, 0, Storage.HeightMap.AsSpan(), ImageFormat.R16, regionTuple, HeightMap.Width );
-		if ( flags.HasFlag( SyncFlags.Control ) )
+		if ( flags.HasFlag( SyncFlags.Control ) && ControlMap is not null )
 			ControlMap.GetPixels( regionTuple, 0, 0, Storage.ControlMap.AsSpan(), ImageFormat.R32_UINT, regionTuple, ControlMap.Width );
 
 		// Update collider regions with the dirty data
@@ -115,7 +115,10 @@ public partial class Terrain
 		if ( !Graphics.IsAvailable ) return;
 
 		HeightMap.Update( new ReadOnlySpan<ushort>( Storage.HeightMap ) );
-		ControlMap.Update( new ReadOnlySpan<UInt32>( Storage.ControlMap ) );
+		if ( ControlStreamed )
+			RefreshControlStream();
+		else
+			ControlMap.Update( new ReadOnlySpan<UInt32>( Storage.ControlMap ) );
 	}
 
 	/// <summary>

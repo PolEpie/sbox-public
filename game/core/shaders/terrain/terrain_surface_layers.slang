@@ -35,6 +35,14 @@ struct TerrainData
 	float HeightBlendSharpness;
 	int SamplerIndex;
 	int NormalMapTexture;
+
+	// A streamed control map is tiles of ControlTileSize texels (plus a one texel border) that come and go with the camera:
+	// tiles per side (0 when it's one texture), texels per tile and how much smaller the always-resident overview is.
+	// ControlMapTexture is then the overview
+	int ControlTileCount;
+	int ControlTileSize;
+	int ControlOverviewDecimation;
+	int ControlPadding;
 };
 
 struct TerrainLayerData
@@ -53,6 +61,7 @@ struct TerrainLayerData
 
 [Attribute( "Terrain" )] StructuredBuffer<TerrainData> TerrainBuffer;
 [Attribute( "TerrainMaterials" )] StructuredBuffer<TerrainLayerData> TerrainLayers;
+[Attribute( "TerrainControlTiles" )] StructuredBuffer<uint> TerrainControlTiles;
 [Attribute( "VertexDisplacement" )] bool TerrainVertexDisplacement = false;
 [Attribute( "DisplacementFadeDist" )] float TerrainDisplacementFadeDist;
 
@@ -104,16 +113,78 @@ float3 TerrainWorldNormal( float2 uv, out float3 tangentU, out float3 tangentV )
 	return normal;
 }
 
+/// The control map's size in texels. The bound texture is the smaller overview when it's streamed.
+float2 TerrainControlSize()
+{
+	TerrainData terrain = TerrainInfo();
+	float2 size = TerrainTextureSize( TerrainTexture( terrain.ControlMapTexture ), 0 );
+	if ( terrain.ControlTileCount > 0 ) size *= terrain.ControlOverviewDecimation;
+	return size;
+}
+
+/// The resident texture of the tile a texel is in, 0 when it isn't resident, and the texel its top left border is at.
+uint TerrainControlTileTexture( int2 texel, out int2 origin )
+{
+	TerrainData terrain = TerrainInfo();
+	int2 tile = texel / terrain.ControlTileSize;
+	origin = tile * terrain.ControlTileSize - 1;
+	return TerrainControlTiles[tile.y * terrain.ControlTileCount + tile.x];
+}
+
+/// The packed control texel at a 0-1 uv, the nearest one like a point sample.
+uint TerrainLoadControl( float2 uv )
+{
+	TerrainData terrain = TerrainInfo();
+	float2 size = TerrainControlSize();
+	int2 texel = clamp( int2( floor( uv * size ) ), int2( 0, 0 ), int2( size ) - 1 );
+
+	if ( terrain.ControlTileCount > 0 )
+	{
+		int2 origin;
+		uint tileTexture = TerrainControlTileTexture( texel, origin );
+		if ( tileTexture != 0 )
+			return asuint( TerrainTexture( tileTexture ).Load( int3( texel - origin, 0 ) ).r );
+
+		return asuint( TerrainTexture( terrain.ControlMapTexture ).Load( int3( texel / terrain.ControlOverviewDecimation, 0 ) ).r );
+	}
+
+	return asuint( TerrainTexture( terrain.ControlMapTexture ).Load( int3( texel, 0 ) ).r );
+}
+
+float4 TerrainBilinearWeights( float2 pixel )
+{
+	float2 f = frac( pixel );
+	return float4( ( 1.0 - f.x ) * ( 1.0 - f.y ), f.x * ( 1.0 - f.y ), ( 1.0 - f.x ) * f.y, f.x * f.y );
+}
+
 /// Terrain::GatherControlQuad returns raw control bits in bilinear weight order: (0,0), (1,0), (0,1), (1,1).
 uint4 TerrainGatherControlQuad( float2 uv, out float4 weights )
 {
-	Texture2D control = TerrainTexture( TerrainInfo().ControlMapTexture );
-	float2 size = TerrainTextureSize( control, 0 );
+	TerrainData terrain = TerrainInfo();
+	Texture2D control = TerrainTexture( terrain.ControlMapTexture );
+	float2 size = TerrainControlSize();
 	float2 pixel = uv * size - 0.5;
-	float2 f = frac( pixel );
-	weights = float4( ( 1.0 - f.x ) * ( 1.0 - f.y ), f.x * ( 1.0 - f.y ), ( 1.0 - f.x ) * f.y, f.x * f.y );
+	weights = TerrainBilinearWeights( pixel );
 
 	// Gather returns w=(0,0) z=(1,0) x=(0,1) y=(1,1); reordered to match the weights
+	if ( terrain.ControlTileCount > 0 )
+	{
+		// The tile's border holds the neighbours' texels, so the quad is always inside the tile it starts in
+		int2 origin;
+		uint tileTexture = TerrainControlTileTexture( clamp( int2( floor( uv * size ) ), int2( 0, 0 ), int2( size ) - 1 ), origin );
+		if ( tileTexture != 0 )
+		{
+			float2 tileUv = ( floor( pixel ) + 1.0 - origin ) / ( terrain.ControlTileSize + 2 );
+			return asuint( TerrainTexture( tileTexture ).GatherRed( TerrainPointClamp, tileUv ).wzxy );
+		}
+
+		// Not resident: the overview's quad, blended by where the uv is between the overview's own texels
+		float2 overviewSize = size / terrain.ControlOverviewDecimation;
+		float2 overviewPixel = uv * overviewSize - 0.5;
+		weights = TerrainBilinearWeights( overviewPixel );
+		return asuint( control.GatherRed( TerrainPointClamp, ( floor( overviewPixel ) + 1.0 ) / overviewSize ).wzxy );
+	}
+
 	float2 gatherUv = ( floor( pixel ) + 1.0 ) / size;
 	return asuint( control.GatherRed( TerrainPointClamp, gatherUv ).wzxy );
 }
@@ -421,7 +492,7 @@ float3 TerrainDisplacement( float3 local, TerrainData terrain, Texture2D heightM
 
 	float2 size = TerrainTextureSize( heightMap, 0 );
 	float2 uv = local.xy / ( size * terrain.UnitsPerTexel );
-	CompactTerrainMaterial control = CompactTerrainMaterial::DecodeFromFloat( TerrainTexture( terrain.ControlMapTexture ).SampleLevel( TerrainPointClamp, uv, 0 ).r );
+	CompactTerrainMaterial control = CompactTerrainMaterial::Decode( TerrainLoadControl( uv ) );
 
 	TerrainLayerData base = TerrainLayers[control.BaseTextureId];
 	SamplerState filtering = TerrainLayerSampler();
