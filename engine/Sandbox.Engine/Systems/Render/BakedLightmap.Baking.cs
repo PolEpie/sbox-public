@@ -51,7 +51,8 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 	// What a bake lights and the textures it lights it from, which it writes into as it traces. A probe volume's are its
 	// ambient light, indices and strengths. With no volume they're the fog's: the light each probe scatters
-	sealed record Lightmap( LightmapTextures Textures, Light[] Lights, (LightProbeVolume Volume, Texture[] Textures)[] Probes );
+	// The lights are the ones a luxel's channels address. The extras are static lights past what they can, baked into the irradiance
+	sealed record Lightmap( LightmapTextures Textures, Light[] Lights, Light[] Extras, (LightProbeVolume Volume, Texture[] Textures)[] Probes );
 
 	// The bake that's running
 	CancellationTokenSource running;
@@ -148,6 +149,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 		foreach ( var light in Scene.GetAll<Light>() )
 		{
 			light.BakeLightIndex = Array.IndexOf( lightmap.Lights, light );
+			light.BakedIntoIrradiance = Array.IndexOf( lightmap.Extras, light ) >= 0;
 			if ( light is not DirectionalLight sun ) continue;
 
 			sun.IncludeStaticShadowCasters = RealtimeSunShadows;
@@ -177,7 +179,10 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		// Disabled ones too, or they'd come back with their place in a bake that's gone
 		foreach ( var light in Scene.Components.GetAll<Light>( FindMode.EverythingInSelfAndDescendants ) )
+		{
 			light.BakeLightIndex = -1;
+			light.BakedIntoIrradiance = false;
+		}
 
 		(Textures, LuxelSize) = (null, 0);
 
@@ -342,12 +347,17 @@ public sealed partial class BakedLightmap : ISceneCompile
 		// The last bake would draw wrong at its new place
 		Clear();
 
-		// The sun first, so it keeps the first channel
-		var lights = Scene.GetAll<Light>()
+		// The sun first, so it keeps the first channel, then the lights that reach furthest and brightest. A luxel's channels
+		// address 255 lights; the static ones past that are baked into its irradiance, as vrad bakes the lights it has no index for
+		var staticLights = Scene.GetAll<Light>()
 			.Where( x => x.SceneObject.IsValid() && (x is DirectionalLight || x.GameObject.IsStatic) )
 			.OrderBy( x => x is not DirectionalLight )
-			.Take( 255 )
+			.ThenByDescending( Influence )
 			.ToArray();
+
+		var lights = staticLights.Take( 255 ).ToArray();
+		var extras = staticLights.Skip( 255 ).Take( MaxIrradianceLights ).ToArray();
+		var every = lights.Concat( extras ).ToArray();
 
 		// The surfaces a ray can hit, each the colour light bounces off it with and the light it gives off: its material's,
 		// times the renderer's tint. A triangle's id is its place in them
@@ -507,8 +517,8 @@ public sealed partial class BakedLightmap : ISceneCompile
 		var lightmapped = lit.Where( ( x, i ) => geometry[i] is not null ).ToArray();
 
 		using var luxelBuffer = new GpuBuffer<Luxel>( placed.Length );
-		using var lightBuffer = new GpuBuffer( Math.Max( 1, lights.Length ), GpuLightSize );
-		using var bakeLightBuffer = new GpuBuffer<BakeLight>( Math.Max( 1, lights.Length ) );
+		using var lightBuffer = new GpuBuffer( Math.Max( 1, every.Length ), GpuLightSize );
+		using var bakeLightBuffer = new GpuBuffer<BakeLight>( Math.Max( 1, every.Length ) );
 		using var strengthBuffer = new GpuBuffer<Vector4>( placed.Length );
 		using var irradianceBuffer = new GpuBuffer<Vector4>( placed.Length );
 		using var directionBuffer = new GpuBuffer<Vector4>( placed.Length );
@@ -538,7 +548,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 			surfaceBuffer.SetData( CollectionsMarshal.AsSpan( bakeSurfaces ) );
 
 		// A luxel holds four lights, the sun one of them. Past that two share a channel and only the stronger shows
-		var crowded = lights.Length > 0 ? PackLights( lights, lightBuffer, bakeLightBuffer ) : 0;
+		var crowded = every.Length > 0 ? PackLights( every, lights.Length, lightBuffer, bakeLightBuffer ) : 0;
 
 		var shader = new ComputeShader( "shaders/passes/lighting/lightmap_bake_cs.shader" );
 		var attributes = shader.Attributes;
@@ -557,6 +567,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.Set( "Bounces", Bounces );
 		attributes.Set( "LuxelCount", placed.Length );
 		attributes.Set( "LightCount", lights.Length );
+		attributes.Set( "LightTotal", every.Length );
 		attributes.Set( "Triangles", triangleBuffer );
 		attributes.Set( "Slots", slotBuffer );
 		attributes.Set( "LightmapWidth", size.x );
@@ -576,6 +587,12 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.Set( "SkyForward", skyRotation * Vector3.Forward );
 		attributes.Set( "SkyLeft", skyRotation * Vector3.Left );
 		attributes.Set( "SkyUp", skyRotation * Vector3.Up );
+
+		// What the scene's realtime ambient gives the sky's upper half, as vrad takes light_environment's sky colour: a bake lit by the sky
+		// cube alone comes out darker than the realtime lighting it replaces
+		var skyAmbient = Scene.GetAll<DirectionalLight>().Aggregate( Vector3.Zero, ( sum, x ) => sum + new Vector3( x.SkyColor.r, x.SkyColor.g, x.SkyColor.b ) )
+			+ Scene.GetAll<AmbientLight>().Aggregate( Vector3.Zero, ( sum, x ) => sum + new Vector3( x.Color.r, x.Color.g, x.Color.b ) );
+		attributes.Set( "SkyAmbient", skyAmbient );
 
 		// Once, what's the same every pass. A luxel under another surface would bake black, or lit from its far side, and
 		// bleed out along the join, so it moves out to that surface's open side. Then where in each luxel it can be lit
@@ -613,7 +630,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		// No direction, all of it ambient and open
 		lightmap = new Lightmap( new LightmapTextures( Texture.Create( size.x, size.y, ImageFormat.RGBA8888 ).WithData<uint>( texels ).Finish(), Live( 0, 0, 0, 0 ), Live( 0, 0, 0, 0 ), Live( 128 / 255f, 128 / 255f, 1, 1 ) ),
-			lights, probeSets.Select( x => (x.Volume, x.Volume is null ? [LiveVolume( x.Size, x.Size.z )] : ProbeTextures( x.Size, x.First )) ).ToArray() );
+			lights, extras, probeSets.Select( x => (x.Volume, x.Volume is null ? [LiveVolume( x.Size, x.Size.z )] : ProbeTextures( x.Size, x.First )) ).ToArray() );
 
 		attributes.Set( "LiveStrengths", lightmap.Textures.Strengths );
 		attributes.Set( "LiveIrradiance", lightmap.Textures.Irradiance );
@@ -757,10 +774,11 @@ public sealed partial class BakedLightmap : ISceneCompile
 	const float MaxSunSize = 0.045f;
 
 	/// <summary>
-	/// Upload the lights as the renderer packs them, with the lightmap channel each one writes to. Returns how many
-	/// had to share a channel with a light they overlap.
+	/// Upload the lights as the renderer packs them, with the lightmap channel each one writes to. Only the first
+	/// <paramref name="indexed"/> have one: the rest are baked into the irradiance. Returns how many had to share a channel
+	/// with a light they overlap.
 	/// </summary>
-	static int PackLights( Light[] lights, GpuBuffer lightBuffer, GpuBuffer<BakeLight> bakeLightBuffer )
+	static int PackLights( Light[] lights, int indexed, GpuBuffer lightBuffer, GpuBuffer<BakeLight> bakeLightBuffer )
 	{
 		var packed = new Borealis.Features.LightBinnerFeature.GpuLight[lights.Length];
 		var bakeLights = new BakeLight[lights.Length];
@@ -774,11 +792,11 @@ public sealed partial class BakedLightmap : ISceneCompile
 				// one it clashes with least
 				// Reach is a sphere, so lights that never light the same surface can still clash. Count the luxels they share to fix that
 				var clash = new float[4];
-				for ( int j = 0; j < i; j++ )
+				for ( int j = 0; j < i && i < indexed; j++ )
 					clash[channels[j]] = MathF.Max( clash[channels[j]], Overlap( lights[i], lights[j] ) );
 
-				channels[i] = Array.IndexOf( clash, clash.Min() );
-				if ( clash[channels[i]] > 0 ) crowded++;
+				channels[i] = i < indexed ? Array.IndexOf( clash, clash.Min() ) : 0;
+				if ( i < indexed && clash[channels[i]] > 0 ) crowded++;
 
 				// Over 4 pi, the phase function a light's fog goes through averages out
 				var colour = lights[i].SceneObject.LightColor;
@@ -793,6 +811,18 @@ public sealed partial class BakedLightmap : ISceneCompile
 		lightBuffer.SetData<byte>( MemoryMarshal.AsBytes( packed.AsSpan() ) );
 		bakeLightBuffer.SetData( bakeLights.AsSpan() );
 		return crowded;
+	}
+
+	// How many static lights past the 255 a luxel's channels address are baked into its irradiance
+	const int MaxIrradianceLights = 1024;
+
+	// How much a light gives, to choose the ones the channels address when there are more than they can: how far it reaches times how bright it is
+	static float Influence( Light light )
+	{
+		if ( light is DirectionalLight ) return float.MaxValue;
+
+		var colour = light.SceneObject.LightColor;
+		return light.SceneObject.Radius * light.SceneObject.Radius * (colour.r * 0.2126f + colour.g * 0.7152f + colour.b * 0.0722f);
 	}
 
 	// How far two lights' reaches run into each other, 0 if they don't
