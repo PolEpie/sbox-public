@@ -583,10 +583,12 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.SetCombo( "D_STAGE", 2 );
 		attributes.Set( "LuxelSize", luxelSize );
 
-		for ( int i = 0; i < placed.Length; i += 1 << 20 )
+		// A dispatch that runs for seconds on a busy GPU is one the OS can time out and take the device with it
+		const int PrepareChunk = 1 << 16;
+		for ( int i = 0; i < placed.Length; i += PrepareChunk )
 		{
 			attributes.Set( "LuxelOffset", i );
-			shader.Dispatch( Math.Min( 1 << 20, placed.Length - i ), 1, 1 );
+			shader.Dispatch( Math.Min( PrepareChunk, placed.Length - i ), 1, 1 );
 		}
 
 		// A luxel's lights never change from here, so their textures are made now, as the bytes they're saved as
@@ -712,6 +714,12 @@ public sealed partial class BakedLightmap : ISceneCompile
 		}
 
 		Resolve();
+
+		// The trace's buffers are over a dozen GB on a big scene. Saving the textures needs the device's memory for itself: a
+		// device that's out of it is lost
+		foreach ( var buffer in new IDisposable[] { luxelBuffer, lightBuffer, bakeLightBuffer, strengthBuffer, irradianceBuffer, directionBuffer, indexBuffer, spreadBuffer, bounceBuffer, surfaceBuffer, triangleBuffer, slotBuffer, fromBuffer, tangentBuffer, bvh } )
+			buffer.Dispose();
+
 		Report( "Saving textures", pass );
 		await Apply( lightmap, write, cancel.Token );
 		finished = true;
