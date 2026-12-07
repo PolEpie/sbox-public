@@ -57,6 +57,12 @@ internal static class LightmapGeometry
 		=> Charts( model, bodyGroups, lod, scale ) is { } split ? LightmapUnwrap.Size( split, luxelSize ) : default;
 
 	/// <summary>
+	/// How much surface a model's charts cover in world units, at a scale: what a luxel size spends room on, however it fills it.
+	/// </summary>
+	public static double Area( Model model, ulong bodyGroups, int lod, Vector3 scale )
+		=> Charts( model, bodyGroups, lod, scale ) is { } split ? split.Extents.Sum( x => (double)x.x * x.y ) : 0;
+
+	/// <summary>
 	/// Unwrap the draw calls a renderer's body groups and LOD draw, for luxels of a size in world units at a scale: its
 	/// draws with lightmap coordinates in luxels from the corner of its own charts. Null if the model has nothing to draw,
 	/// or any of it can't be read.

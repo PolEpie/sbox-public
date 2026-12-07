@@ -71,6 +71,11 @@ public sealed partial class BakedLightmap : ISceneCompile
 	const long MaxLuxels = 30_000_000;
 
 	/// <summary>
+	/// How much of the surface of the models that can be lightmapped may be left to light probes for the rest to have smaller luxels.
+	/// </summary>
+	const double MaxProbeLitSurface = 0.05;
+
+	/// <summary>
 	/// Bake every mesh and lightmapped model in the scene into one lightmap, saved beside the scene. Throws if it
 	/// can't or it's cancelled.
 	/// </summary>
@@ -236,25 +241,56 @@ public sealed partial class BakedLightmap : ISceneCompile
 		LightmapGeometry.Draw[][] geometry = null;
 		Vector2Int[] corners = null;
 		Vector2Int size = default;
+		int[] kept = null;
+		double[] covers = null;
 
 		await System.Threading.Tasks.Task.Run( () =>
 		{
 			// A mesh's charts are the same whatever size a luxel is
 			var meshCharts = new LightmapUnwrap.Charts[meshCorners.Length];
 			Parallel.For( 0, meshCharts.Length, i => meshCharts[i] = LightmapUnwrap.Split( meshCorners[i].Corners, meshCorners[i].Faces ) );
+
+			// A chart takes a luxel of padding all round and at least a luxel to itself, so a model of many tiny charts (a
+			// chair of thousands of triangles) takes a lot of room for the little surface it lights. Light probes light those
+			// smoothly, so the room goes to the models that light the most surface for it, and the rest fit smaller luxels
+			covers = new double[litInfo.Length];
+			Parallel.For( 0, litInfo.Length, i => covers[i] = LightmapGeometry.Area( litInfo[i].Model, litInfo[i].BodyGroups, litInfo[i].LightmapLod, litInfo[i].WorldScale ) );
+			var covered = covers.Sum();
+
 			var room = Math.Min( (double)maxSize * maxSize, MaxLuxels );
 			var luxel = 8f;
 			for ( int attempt = 0; attempt < 16 && luxelSize > MathF.Max( 0.25f, tooSmall * 1.02f ); attempt++ )
 			{
 				cancel.Token.ThrowIfCancellationRequested();
 
-				var sizes = new Vector2Int[meshCharts.Length + litInfo.Length];
+				var meshSizes = new Vector2Int[meshCharts.Length];
+				var litSizes = new Vector2Int[litInfo.Length];
 
-				Parallel.For( 0, meshCharts.Length, i => sizes[i] = LightmapUnwrap.Size( meshCharts[i], luxel ) );
-				Parallel.For( 0, litInfo.Length, i => sizes[meshCharts.Length + i] = LightmapGeometry.Size( litInfo[i].Model, litInfo[i].BodyGroups, litInfo[i].LightmapLod, litInfo[i].WorldScale, luxel ) );
+				Parallel.For( 0, meshCharts.Length, i => meshSizes[i] = LightmapUnwrap.Size( meshCharts[i], luxel ) );
+				Parallel.For( 0, litInfo.Length, i => litSizes[i] = LightmapGeometry.Size( litInfo[i].Model, litInfo[i].BodyGroups, litInfo[i].LightmapLod, litInfo[i].WorldScale, luxel ) );
+
+				// Shelf packing leaves a tenth of the room empty, so the models are taken best first until that's spent. A size
+				// that has to leave more than a few percent of the surface to probes is too small
+				var budget = room * 0.9 - meshSizes.Sum( x => (double)x.x * x.y );
+				var order = Enumerable.Range( 0, litInfo.Length ).Where( i => litSizes[i].x > 0 ).OrderByDescending( i => covers[i] / ((double)litSizes[i].x * litSizes[i].y) );
+				var taken = new List<int>();
+				double spent = 0, coveredHere = 0;
+
+				foreach ( var i in order )
+				{
+					var cost = (double)litSizes[i].x * litSizes[i].y;
+					if ( spent + cost > budget ) continue;
+
+					spent += cost;
+					coveredHere += covers[i];
+					taken.Add( i );
+				}
+
+				var keep = taken.Order().ToArray();
+				var sizes = meshSizes.Concat( keep.Select( i => litSizes[i] ) ).ToArray();
 
 				var packed = LightmapUnwrap.ShelfPack( sizes, out var packedSize );
-				if ( packedSize.x <= maxSize && packedSize.y <= maxSize && (long)packedSize.x * packedSize.y <= MaxLuxels ) (luxelSize, corners, size) = (luxel, packed, packedSize);
+				if ( budget > 0 && coveredHere >= (1 - MaxProbeLitSurface) * covered && packedSize.x <= maxSize && packedSize.y <= maxSize && (long)packedSize.x * packedSize.y <= MaxLuxels ) (luxelSize, corners, size, kept) = (luxel, packed, packedSize, keep);
 				else tooSmall = luxel;
 
 				var area = sizes.Sum( x => (double)x.x * x.y );
@@ -264,12 +300,22 @@ public sealed partial class BakedLightmap : ISceneCompile
 					: MathF.Sqrt( tooSmall * luxelSize ) );
 			}
 
-			// Only the size that fits is built
+			// Only the size that fits is built, of the models that earn their place in it
 			if ( luxelSize == float.MaxValue ) return;
 
-			geometry = new LightmapGeometry.Draw[litInfo.Length][];
-			Parallel.For( 0, litInfo.Length, i => geometry[i] = LightmapGeometry.Unwrap( litInfo[i].Model, litInfo[i].BodyGroups, litInfo[i].LightmapLod, litInfo[i].WorldScale, luxelSize ) );
+			geometry = new LightmapGeometry.Draw[kept.Length][];
+			Parallel.For( 0, kept.Length, i => geometry[i] = LightmapGeometry.Unwrap( litInfo[kept[i]].Model, litInfo[kept[i]].BodyGroups, litInfo[kept[i]].LightmapLod, litInfo[kept[i]].WorldScale, luxelSize ) );
 		}, cancel.Token );
+
+		if ( kept is not null )
+		{
+			// The rest cast shadows into the lightmap like any model that can't be lit from it
+			var surface = covers.Sum();
+			var left = surface > 0 ? 100 * (1 - kept.Sum( i => covers[i] ) / surface) : 0;
+			Log.Info( $"Lightmap: {lit.Length - kept.Length:n0} of {lit.Length:n0} models, {left:0.#}% of their surface, are lit from light probes so the rest fit {luxelSize:0.##} unit luxels" );
+			lit = kept.Select( i => lit[i] ).ToArray();
+			litInfo = kept.Select( i => litInfo[i] ).ToArray();
+		}
 
 		// Stopped while that ran, the scene may have moved on
 		cancel.Token.ThrowIfCancellationRequested();

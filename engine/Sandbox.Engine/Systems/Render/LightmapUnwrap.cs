@@ -26,7 +26,7 @@ internal static class LightmapUnwrap
 		for ( int i = 0; i < uvs.Length; i++ )
 		{
 			var chart = charts.Chart[i / 3];
-			if ( chart >= 0 ) uvs[i] = charts.Uvs[i] / luxelSize + new Vector2( 1, 1 ) + placed[chart];
+			if ( chart >= 0 ) uvs[i] = charts.Uvs[i] / luxelSize + (Tiny( charts.Extents[chart], luxelSize ) ? default : new Vector2( 1, 1 )) + placed[chart];
 		}
 
 		return uvs;
@@ -41,8 +41,12 @@ internal static class LightmapUnwrap
 		return size;
 	}
 
+	// A chart smaller than a luxel is one luxel with nothing around it: a luxel finds the nearest triangle to its centre, so it lights
+	// them all, and the padding round every chart of a dense model would be most of what the lightmap holds
+	static bool Tiny( Vector2 extent, float luxelSize ) => extent.x < luxelSize && extent.y < luxelSize;
+
 	static Vector2Int[] Sizes( Charts charts, float luxelSize ) => Array.ConvertAll( charts.Extents,
-		x => new Vector2Int( (int)MathF.Ceiling( x.x / luxelSize ) + 2, (int)MathF.Ceiling( x.y / luxelSize ) + 2 ) );
+		x => Tiny( x, luxelSize ) ? new Vector2Int( 1, 1 ) : new Vector2Int( (int)MathF.Ceiling( x.x / luxelSize ) + 2, (int)MathF.Ceiling( x.y / luxelSize ) + 2 ) );
 
 	/// <summary>
 	/// Split triangles, three corners each in the units a luxel is measured in, into charts. It's the slow part of
