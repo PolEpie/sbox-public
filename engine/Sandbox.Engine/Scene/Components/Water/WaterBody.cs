@@ -7,7 +7,8 @@ namespace Sandbox;
 /// The surface lies in the object's local XY plane, with a fluid volume below it.
 /// </summary>
 [Expose, Title( "Water Body" ), Category( "Rendering" ), Icon( "water" )]
-public sealed partial class WaterBody : Component, Component.ExecuteInEditor
+// A surface this size would take the lightmap from the rest of the scene, and it is lit in realtime
+public sealed partial class WaterBody : Component, Component.ExecuteInEditor, Component.IExcludeFromLightmap
 {
 	/// <summary>
 	/// Extend the surface to the horizon without a boundary. The visible patch follows the viewing camera

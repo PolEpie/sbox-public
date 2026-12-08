@@ -26,9 +26,11 @@ public partial class ModelRenderer
 	internal bool IsBaked => this is not SkinnedModelRenderer && GameObject.IsStatic && !_hasActiveDeformations && Model is not null && Model.HasRenderMeshes();
 
 	/// <summary>
-	/// A baked model whose materials can all sample a lightmap. Any other only casts shadows into it.
+	/// A baked model whose materials can all sample a lightmap, and nothing keeps out of it (<see cref="Component.IExcludeFromLightmap"/>).
+	/// Any other only casts shadows into it.
 	/// </summary>
-	internal bool CanLightmap => IsBaked && (MaterialOverride is not null ? LightmapGeometry.ReadsLightmaps( MaterialOverride ) : Model.Materials.All( LightmapGeometry.ReadsLightmaps ));
+	internal bool CanLightmap => IsBaked && (MaterialOverride is not null ? LightmapGeometry.ReadsLightmaps( MaterialOverride ) : Model.Materials.All( LightmapGeometry.ReadsLightmaps ))
+		&& !IExcludeFromLightmap.Excludes( GameObject );
 
 	/// <summary>
 	/// The LOD a lightmapped copy is made from. It has no others.

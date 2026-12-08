@@ -234,10 +234,14 @@ public sealed partial class BakedLightmap : ISceneCompile
 		var meshes = Scene.GetAll<MeshComponent>().Where( x => x.Mesh is not null && !x.HideInGame ).ToArray();
 		var models = Scene.GetAll<ModelRenderer>().Where( x => x.IsBaked ).ToArray();
 		var lit = models.Where( x => x.CanLightmap ).ToArray();
-		if ( meshes.Length + lit.Length == 0 ) return;
+
+		// A mesh kept out of the lightmap (Component.IExcludeFromLightmap) only casts shadows into it, and has no charts
+		var meshLit = meshes.Select( x => !Component.IExcludeFromLightmap.Excludes( x.GameObject ) ).ToArray();
+		var litMeshes = meshes.Where( ( x, i ) => meshLit[i] ).ToArray();
+		if ( litMeshes.Length + lit.Length == 0 ) return;
 
 		// Read on the main thread, so unwrapping needs nothing native or that an edit changes, and the editor keeps drawing through it
-		var meshCorners = meshes.Select( x => x.Mesh.LightmapCorners( x.WorldScale ) ).ToArray();
+		var meshCorners = litMeshes.Select( x => x.Mesh.LightmapCorners( x.WorldScale ) ).ToArray();
 		var litInfo = lit.Select( x => (x.Model, x.BodyGroups, x.LightmapLod, x.WorldScale) ).ToArray();
 		foreach ( var model in litInfo )
 			LightmapGeometry.Read( model.Model, model.BodyGroups, model.LightmapLod );
@@ -371,15 +375,16 @@ public sealed partial class BakedLightmap : ISceneCompile
 		Layout = LightmapUnwrap.Layout;
 		LuxelSize = luxelSize;
 
-		for ( int m = 0; m < meshes.Length; m++ )
+		for ( int m = 0, chart = 0; m < meshes.Length; m++ )
 		{
 			var mesh = meshes[m];
 			var transform = mesh.WorldTransform;
-			mesh.LightmapOffset = corners[m];
+			var inLightmap = meshLit[m];
+			mesh.LightmapOffset = inLightmap ? corners[chart++] : null;
 			mesh.Mesh.SetSmoothingAngle( mesh.SmoothingAngle );
 
 			foreach ( var submesh in mesh.Mesh.Triangulate() )
-				Add( submesh.Material, mesh.Color, mesh.RenderType, true, submesh.Vertices.Select( v =>
+				Add( submesh.Material, mesh.Color, mesh.RenderType, inLightmap, submesh.Vertices.Select( v =>
 					new BakeVertex( transform.PointToWorld( v.Position ), transform.Rotation * v.Normal, WorldTangent( transform, v.Tangent ), v.LightmapUv ) ).ToArray(), submesh.Indices );
 		}
 
@@ -390,7 +395,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 			var draws = l >= 0 ? geometry[l] : LightmapGeometry.Read( model.Model, model.BodyGroups, model.LightmapLod );
 			if ( draws is null ) continue;
 
-			var offset = l >= 0 ? (Vector2)corners[meshes.Length + l] : default;
+			var offset = l >= 0 ? (Vector2)corners[litMeshes.Length + l] : default;
 			if ( l >= 0 ) model.LightmapOffset = offset;
 
 			var transform = model.WorldTransform;
