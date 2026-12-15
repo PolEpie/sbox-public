@@ -16,8 +16,8 @@ internal sealed class PipelinePartManifest
 	/// <summary>Lines kept at most: the ones used longest ago go first.</summary>
 	public const int MaxEntries = 20000;
 
-	/// <summary>Runs a line is kept for without a pipeline linking its part.</summary>
-	public const int MaxAge = 64;
+	/// <summary>Vertex input and fragment output parts can stay warm without loading any shader code.</summary>
+	const int MaxUnshadedAge = 64;
 
 	/// <summary>A line read back: which part, the shader it's made from (zero for none) and the line, to drop it.</summary>
 	public readonly record struct Entry( PipelineParts Kind, UInt128 Shader, string Line, int Rank );
@@ -72,7 +72,10 @@ internal sealed class PipelinePartManifest
 				var tab = text.IndexOf( '\t' );
 				if ( tab <= 0 || !int.TryParse( text.AsSpan( 0, tab ), NumberStyles.None, CultureInfo.InvariantCulture, out var used ) || used > last ) continue;
 				var line = text[(tab + 1)..];
-				if ( run - used > MaxAge || lines.Count >= MaxEntries || lines.ContainsKey( line ) || Describe( line, lines.Count ) is not { } entry )
+				// Loading cached SPIR-V can reserve driver scratch memory even if nothing draws with it.
+				// Replay only shader variants linked last run, not every variant that shares the module.
+				if ( run - used > MaxUnshadedAge || lines.Count >= MaxEntries || lines.ContainsKey( line )
+					|| Describe( line, lines.Count ) is not { } entry || (entry.Shader != 0 && used != last) )
 				{
 					// Unread or stale: written back without it
 					dirty = true;
@@ -159,7 +162,7 @@ internal sealed class PipelinePartManifest
 		lock ( gate )
 		{
 			var known = lines.TryGetValue( line, out var used );
-			if ( known ? used == run : lines.Count >= MaxEntries ) return;
+			if ( used == run || linked.Count >= MaxEntries ) return;
 
 			lines[line] = run;
 			linked.Add( line );
@@ -187,7 +190,17 @@ internal sealed class PipelinePartManifest
 		lock ( gate )
 		{
 			if ( !dirty ) return false;
-			snapshot = new List<string>( lines.Count + 1 ) { $"{Header}\t{run.ToString( CultureInfo.InvariantCulture )}" };
+
+			// Evict in one batch instead of scanning a full manifest on every new link.
+			if ( lines.Count > MaxEntries )
+			{
+				foreach ( var oldest in lines.OrderBy( l => l.Value ).Take( lines.Count - MaxEntries ).ToArray() )
+					lines.Remove( oldest.Key );
+			}
+
+			// A cleanup-only save must not turn the last run's shader parts into misses.
+			var last = linked.Count == 0 ? run - 1 : run;
+			snapshot = new List<string>( lines.Count + 1 ) { $"{Header}\t{last.ToString( CultureInfo.InvariantCulture )}" };
 			foreach ( var line in linked ) snapshot.Add( $"{run.ToString( CultureInfo.InvariantCulture )}\t{line}" );
 			foreach ( var (line, used) in lines )
 			{

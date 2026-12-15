@@ -154,8 +154,8 @@ public sealed class DeviceOptions
 		&& Environment.GetEnvironmentVariable( "BOREALIS_PIPELINE_LIBRARY" ) != "0";
 
 	/// <summary>
-	/// Save linked parts in <c>pipeline-parts.txt</c> under <see cref="PipelineCacheFolder"/> and prebuild them as their
-	/// shaders become available next run.
+	/// Save linked parts in <c>pipeline-parts.txt</c> under <see cref="PipelineCacheFolder"/>. Prebuild only the last
+	/// run's shader variants; vertex input and fragment output state can be reused across older runs.
 	/// Requires pipeline libraries. Disable with <c>-no-part-manifest</c> or <c>BOREALIS_PART_MANIFEST=0</c>.
 	/// </summary>
 	public bool PipelinePartManifest { get; init; } = !Environment.GetCommandLineArgs().Contains( "-no-part-manifest", StringComparer.OrdinalIgnoreCase )
