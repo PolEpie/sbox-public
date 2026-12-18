@@ -14,11 +14,13 @@ public class ShadowPlanTests : RenderGpuTest
 {
 	/// <summary>Issue #12948: changing the last local shadow selects a new pipeline, not a new resident plan.</summary>
 	[TestMethod]
-	public void ResidentPlansSurviveShadowChanges()
+	[DataRow( false )]
+	[DataRow( true )]
+	public void ResidentPlansSurviveShadowChanges( bool precompiled )
 	{
 		var source = Path.Combine( Fixtures.VfxSourceRoot ?? "", "surface_test_rock.shader" );
 		if ( !File.Exists( source ) ) throw Missing.ContentError( "Missing surface_test_rock source" );
-		var compiled = ShaderFileTests.Files.Read( "shaders/surface_test_rock.shader" );
+		var text = File.ReadAllText( source );
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResident = true };
 		GpuDrivenTests.RequireGpuDrivenDepth( backend );
 		GpuDrivenTests.RequireCountedDraws( backend );
@@ -28,7 +30,26 @@ public class ShadowPlanTests : RenderGpuTest
 		{
 			// Use the package shader path, not an ISurface whose specialization is selected at draw time.
 			var shaders = folder.CreateSubdirectory( "shaders" );
-			File.WriteAllBytes( Path.Combine( shaders.FullName, "plan_rock.shader_c" ), EmbeddedSourceTests.Outdated( compiled, EmbeddedSourceTests.Embedded( File.ReadAllText( source ) ) ) );
+			var path = Path.Combine( shaders.FullName, "plan_rock.shader_c" );
+			if ( precompiled )
+			{
+				var core = Fixtures.Core;
+				var compiler = new Borealis.Slang.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [Path.Combine( core, "shaders" )] )
+				{
+					CacheFolder = Path.Combine( folder.FullName, "offline" ), UseOffline = false
+				};
+				// Cook the complete module, including the Depth mode absent from embedded program bodies.
+				var module = Path.Combine( folder.FullName, "plan_rock.shader" );
+				File.WriteAllText( module, Borealis.Slang.PassConverter.ConvertStandalone( text, "plan_rock" ) );
+				var log = new List<string>();
+				var result = OfflineShaders.CompileArchive( compiler, module, path, folder.FullName, log.Add ).GetAwaiter().GetResult();
+				Assert.AreEqual( Borealis.Slang.OfflineResult.Compiled, result, string.Join( "\n", log ) );
+			}
+			else
+			{
+				var compiled = ShaderFileTests.Files.Read( "shaders/surface_test_rock.shader" );
+				File.WriteAllBytes( path, EmbeddedSourceTests.Outdated( compiled, EmbeddedSourceTests.Embedded( text ) ) );
+			}
 			backend.Content.Add( folder.FullName );
 			backend.Passes.EmbeddedFolder = Path.Combine( folder.FullName, "embedded" );
 			backend.Passes.CacheFolder = Path.Combine( folder.FullName, "passes" );
@@ -41,7 +62,8 @@ public class ShadowPlanTests : RenderGpuTest
 			var world = new RenderWorld();
 			world.Lighting.SunShadowCascades = 0;
 			var shader = backend.Shaders.Load( "shaders/plan_rock.shader" );
-			Assert.IsNotNull( shader?.Outdated, "Loaded the packaged shader" );
+			Assert.IsNotNull( shader );
+			Assert.AreEqual( precompiled, shader.Outdated is null, "Loaded the requested package format" );
 			var material = (BackendMaterial)backend.CreateMaterial( "Plan rock", shader );
 			BackendTexture Texel( string name, byte[] rgba ) => (BackendTexture)backend.CreateTexture(
 				new TextureDesc { Width = 1, Height = 1, Depth = 1, Mips = 1, Samples = 1, Format = TextureFormat.RGBA8888, Data = rgba }, name );
@@ -49,7 +71,6 @@ public class ShadowPlanTests : RenderGpuTest
 			material.SetTexture( "g_tNormal", Texel( "Flat", [128, 128, 255, 255] ) );
 			material.SetTexture( "g_tRma", Texel( "Matte", [200, 0, 255, 255] ) );
 			material.Set( "g_vTint", [1, 1, 1] );
-			Assert.IsTrue( material.Inputs.Specialization.Any( s => s.Name == "NoClusteredLightShadows" ) );
 			Assert.IsTrue( backend.TakesResident( material ), "Package shader must support resident draws" );
 			var (mesh, fragments) = GpuDrivenTests.Boxes( backend, material, 0 );
 			world.Add( new AggregateObject( mesh, fragments ) { IsStatic = true } );
@@ -121,6 +142,8 @@ public class ShadowPlanTests : RenderGpuTest
 			backend.GpuDrivenResident = true;
 			spot.CastShadows = other.CastShadows = true;
 			for ( int i = 0; i < 6; i++ ) Frame();
+			// Cooked modules discover specialization inputs when their variants are first drawn.
+			Assert.IsTrue( material.Inputs.Specialization.Any( s => s.Name == "NoClusteredLightShadows" ) );
 			var list = aggregates.ResidentFor( system.MainPass );
 			Assert.IsTrue( list is { Batches.Count: > 0 } );
 			var version = list.Version;

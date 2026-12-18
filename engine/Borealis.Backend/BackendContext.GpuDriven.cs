@@ -3563,6 +3563,10 @@ internal sealed partial class BackendContext
 		return known;
 	}
 
+	// Precompiled packages also carry these view hints in their material layout. Keep the shared record at zero:
+	// generic pipelines check each light's map, specialized pipelines use the view's specialization constants.
+	static bool ShadowHint( string attribute ) => attribute is "NoClusteredLightShadows" or "NoBakedLightShadows";
+
 	/// <summary>
 	/// Cache the attribute tokens used by this stage's record key. The vertex layout supplies tangent format
 	/// separately.
@@ -3574,7 +3578,7 @@ internal sealed partial class BackendContext
 		for ( int i = 0; i < constants.Length; i++ )
 		{
 			var variable = constants[i].Variable;
-			if ( variable.Source != VariableSource.Attribute || variable.Attribute == "UncompressedTangentFrame" ) continue;
+			if ( variable.Source != VariableSource.Attribute || variable.Attribute == "UncompressedTangentFrame" || ShadowHint( variable.Attribute ) ) continue;
 			(found ??= []).Add( Token( variable.Attribute ) );
 		}
 
