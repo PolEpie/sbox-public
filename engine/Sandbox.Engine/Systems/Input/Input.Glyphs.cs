@@ -1,6 +1,4 @@
-﻿﻿using Sandbox.Engine;
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
+﻿﻿using System.Collections.Concurrent;
 
 namespace Sandbox;
 
@@ -11,19 +9,19 @@ public static partial class Input
 
 	static Texture LoadGlyphTexture( string vendor, string key, bool outline = false, InputGlyphSize size = InputGlyphSize.Small )
 	{
-		key = key.ToLowerInvariant();
 		var px = size.ToPixels();
 
-		if ( outline )
-		{
-			var outlinePath = $"/ui/glyphs/{vendor}/outline/{key}.svg?w={px}&h={px}";
-			var tx = Texture.Load( outlinePath, false );
-			if ( tx is not null ) return tx;
-		}
+		if ( outline && Texture.Load( GlyphPath( vendor, key, px, true ), false ) is { } tx )
+			return tx;
 
-		var path = $"/ui/glyphs/{vendor}/{key}.svg?w={px}&h={px}";
-		return Texture.Load( path, false );
+		return Texture.Load( GlyphPath( vendor, key, px, false ), false );
 	}
+
+	// UI asks for glyphs every frame, so build each path once. No leading slash: Texture.Load would cut it off again.
+	static readonly ConcurrentDictionary<(string Vendor, string Key, int Px, bool Outline), string> GlyphPaths = new();
+
+	static string GlyphPath( string vendor, string key, int px, bool outline ) => GlyphPaths.GetOrAdd( (vendor, key, px, outline), static x =>
+		$"ui/glyphs/{x.Vendor}/{(x.Outline ? "outline/" : "")}{x.Key.ToLowerInvariant()}.svg?w={x.Px}&h={x.Px}" );
 
 	/// <summary>
 	/// Tries to load a glyph texture, will seek the current vendor controller (Xbox, PlayStation, Nintendo) and fall back to Xbox if not found.
@@ -35,31 +33,11 @@ public static partial class Input
 	/// <returns></returns>
 	static Texture LoadGlyphTexture( string file, InputGlyphSize size = InputGlyphSize.Small, bool outline = false, bool noController = false )
 	{
-		string vendor = null;
 		if ( UsingController && !noController )
 		{
-			vendor = CurrentController?.GlyphVendor ?? "xbox";
+			var vendor = CurrentController?.GlyphVendor ?? "xbox";
 			if ( ForceDefaultVendor ) vendor = "xbox";
-		}
 
-		// Keyed by the resolved key and vendor, so a rebind or a controller change just picks another entry
-		var cache = glyphCache.GetOrCreateValue( GlobalContext.Current );
-		var cacheKey = (file, vendor, size, outline);
-		if ( cache.TryGetValue( cacheKey, out var cached ) && cached.IsValid() ) return cached;
-
-		var texture = ResolveGlyphTexture( file.ToLowerInvariant(), vendor, size, outline );
-		if ( texture is not null ) cache[cacheKey] = texture;
-		return texture;
-	}
-
-	// UI asks for glyphs every frame. Building the path and loading it again allocated about 1 KB a call.
-	// Textures resolve per context, so menu and game each get their own.
-	static readonly ConditionalWeakTable<GlobalContext, ConcurrentDictionary<(string File, string Vendor, InputGlyphSize Size, bool Outline), Texture>> glyphCache = new();
-
-	static Texture ResolveGlyphTexture( string file, string vendor, InputGlyphSize size, bool outline )
-	{
-		if ( vendor is not null )
-		{
 			// Did we find our vendor's texture?
 			if ( LoadGlyphTexture( vendor, file, outline, size ) is Texture vendorTex ) return vendorTex;
 
@@ -75,28 +53,26 @@ public static partial class Input
 	/// </summary>
 	/// <param name="key"></param>
 	/// <returns></returns>
-	static string GetButtonName( string key )
+	static string GetButtonName( string key ) => ButtonNames.TryGetValue( key, out var name ) ? name : key;
+
+	static readonly Dictionary<string, string> ButtonNames = new( StringComparer.OrdinalIgnoreCase )
 	{
-		return key.ToLowerInvariant() switch
-		{
-			"/" => "slash",
-			"\\" => "backslash",
-			"." => "period",
-			"," => "comma",
-			"-" => "minus",
-			"=" => "equals",
-			"'" => "apostrophe",
-			"`" => "backquote",
-			"[" => "leftbracket",
-			"]" => "rightbracket",
-			"rwin" => "windows",
-			"lwin" => "windows",
-			"left shift" => "shift",
-			"left ctrl" => "ctrl",
-			"left alt" => "alt",
-			_ => key
-		};
-	}
+		["/"] = "slash",
+		["\\"] = "backslash",
+		["."] = "period",
+		[","] = "comma",
+		["-"] = "minus",
+		["="] = "equals",
+		["'"] = "apostrophe",
+		["`"] = "backquote",
+		["["] = "leftbracket",
+		["]"] = "rightbracket",
+		["rwin"] = "windows",
+		["lwin"] = "windows",
+		["left shift"] = "shift",
+		["left ctrl"] = "ctrl",
+		["left alt"] = "alt",
+	};
 
 	/// <summary>
 	/// Get a glyph texture from the controller bound to the action.
