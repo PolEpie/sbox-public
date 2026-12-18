@@ -1423,6 +1423,9 @@ public sealed partial class PassModules : IShaderModules
 		foreach ( var member in stage.Globals?.Members ?? [] )
 		{
 			var a = member.Annotations;
+			// Leave these optimization hints zero in shared records: generic pipelines check each light's map.
+			// Specialized pipelines still take the view's values from the specialization slots.
+			if ( gpuDriven && a is { Specialized: true, Attribute: "NoClusteredLightShadows" or "NoBakedLightShadows" } ) continue;
 			var source = a?.Attribute is not null ? VariableSource.Attribute : VariableSource.Material;
 			var sourceIndex = -1;
 			switch ( a?.Source?.Trim() )
