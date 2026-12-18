@@ -1,4 +1,8 @@
-﻿namespace Sandbox;
+﻿﻿using Sandbox.Engine;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+
+namespace Sandbox;
 
 public static partial class Input
 {
@@ -31,19 +35,39 @@ public static partial class Input
 	/// <returns></returns>
 	static Texture LoadGlyphTexture( string file, InputGlyphSize size = InputGlyphSize.Small, bool outline = false, bool noController = false )
 	{
+		string vendor = null;
 		if ( UsingController && !noController )
 		{
-			var vendor = CurrentController?.GlyphVendor ?? "xbox";
+			vendor = CurrentController?.GlyphVendor ?? "xbox";
 			if ( ForceDefaultVendor ) vendor = "xbox";
-
-			// Did we find our vendor's texture?
-			if ( LoadGlyphTexture( vendor, file.ToLowerInvariant(), outline, size ) is Texture vendorTex ) return vendorTex;
-
-			// Try using xbox
-			if ( LoadGlyphTexture( "xbox", file.ToLowerInvariant(), outline, size ) is Texture xboxTex ) return xboxTex;
 		}
 
-		return LoadGlyphTexture( "default", file.ToLowerInvariant(), outline, size );
+		// Keyed by the resolved key and vendor, so a rebind or a controller change just picks another entry
+		var cache = glyphCache.GetOrCreateValue( GlobalContext.Current );
+		var cacheKey = (file, vendor, size, outline);
+		if ( cache.TryGetValue( cacheKey, out var cached ) && cached.IsValid() ) return cached;
+
+		var texture = ResolveGlyphTexture( file.ToLowerInvariant(), vendor, size, outline );
+		if ( texture is not null ) cache[cacheKey] = texture;
+		return texture;
+	}
+
+	// UI asks for glyphs every frame. Building the path and loading it again allocated about 1 KB a call.
+	// Textures resolve per context, so menu and game each get their own.
+	static readonly ConditionalWeakTable<GlobalContext, ConcurrentDictionary<(string File, string Vendor, InputGlyphSize Size, bool Outline), Texture>> glyphCache = new();
+
+	static Texture ResolveGlyphTexture( string file, string vendor, InputGlyphSize size, bool outline )
+	{
+		if ( vendor is not null )
+		{
+			// Did we find our vendor's texture?
+			if ( LoadGlyphTexture( vendor, file, outline, size ) is Texture vendorTex ) return vendorTex;
+
+			// Try using xbox
+			if ( LoadGlyphTexture( "xbox", file, outline, size ) is Texture xboxTex ) return xboxTex;
+		}
+
+		return LoadGlyphTexture( "default", file, outline, size );
 	}
 
 	/// <summary>
@@ -81,13 +105,13 @@ public static partial class Input
 	/// <remarks>You should update your UI with this every frame, it's very cheap to call and context can change.</remarks>
 	public static Texture GetGlyph( string name, InputGlyphSize size = InputGlyphSize.Small, bool outline = false )
 	{
-		var action = InputActions?
-			.FirstOrDefault( x => string.Equals( x.Name, name, StringComparison.OrdinalIgnoreCase ) );
-
-		if ( action is null )
+		var index = GetActionIndex( name );
+		if ( index == -1 )
 		{
 			return LoadGlyphTexture( "unknown", size, outline );
 		}
+
+		var action = InputActions[index];
 
 		var key = GetButtonOrigin( action );
 		if ( key is null )
@@ -95,13 +119,13 @@ public static partial class Input
 			return LoadGlyphTexture( "unknown", size, outline );
 		}
 
-		key = GetButtonName( key.ToLowerInvariant() );
+		key = GetButtonName( key );
 
 		if ( string.IsNullOrEmpty( key ) ) key = "UNBOUND";
 
 		if ( UsingController )
 		{
-			key = $"{action.GamepadCode.ToString().ToLowerInvariant()}";
+			key = action.GamepadCode.ToString();
 		}
 
 		// Find an existing texture
