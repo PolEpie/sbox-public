@@ -658,6 +658,23 @@ public class PolygonMeshSubdivisionTests
 	}
 
 	[TestMethod]
+	public void CloneKeepsDetailOnTheSameFaceSlot()
+	{
+		var mesh = new PolygonMesh();
+		var deleted = Quad( mesh );
+		var face = Quad( mesh );
+		mesh.SetSubdivisionLevel( face, 2 );
+		mesh.EditSubdivisionOffsets( face )[^1] = Vector3.Up * 8;
+		mesh.RemoveFaces( [deleted] );
+
+		var copy = (PolygonMesh)((System.ICloneable)mesh).Clone();
+		mesh.EditSubdivisionOffsets( face )[^1] = Vector3.Zero;
+		copy.Rebuild();
+		Assert.AreEqual( face.Index, copy.FaceHandles.Single().Index );
+		Assert.AreEqual( 8f, copy.GetSubdivisionSurface( copy.FaceHandles.Single() ).Positions[^1].z );
+	}
+
+	[TestMethod]
 	public void LevelSurvivesRoundTrip()
 	{
 		var mesh = new PolygonMesh();
