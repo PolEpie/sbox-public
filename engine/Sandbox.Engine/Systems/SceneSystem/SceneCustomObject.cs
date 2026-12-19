@@ -73,6 +73,7 @@ public class SceneCustomObject : SceneObject
 	{
 		base.Destroyed();
 		lock ( live ) live.Remove( this );
+		Rendering.GameDrawExtract.Forget( this );
 	}
 
 	/// <summary>Its drawing's recordings in the extract, by camera and layer kind (<see cref="Rendering.GameDrawExtract"/>).</summary>

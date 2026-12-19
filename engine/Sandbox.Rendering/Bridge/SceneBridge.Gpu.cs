@@ -45,6 +45,12 @@ internal sealed partial class SceneBridge
 			View.LightingWorld = null;
 		}
 
+		/// <summary>Let go of a world that's gone, if this scratch last drew it.</summary>
+		public void Forget( Borealis.RenderWorld world )
+		{
+			if ( View?.LightingWorld == world ) ClearRouting();
+		}
+
 		public void Dispose()
 		{
 			View?.Dispose();

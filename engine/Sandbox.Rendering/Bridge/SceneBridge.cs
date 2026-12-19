@@ -208,6 +208,20 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		}
 
 		FreeExtras();
+
+		// A view keeps the last world it drew: one not drawing since kept the closed scene's whole render world, and the scene
+		// through its objects, for good
+		if ( render is not null )
+		{
+			mainOutput?.Forget( render.World );
+			renderOutput?.Forget( render.World );
+			if ( captureView?.LightingWorld == render.World )
+			{
+				captureView.RenderSceneObject = null;
+				captureView.LightingWorld = null;
+			}
+		}
+
 		render?.Dispose();
 	}
 
