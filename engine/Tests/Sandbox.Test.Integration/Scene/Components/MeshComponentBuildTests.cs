@@ -780,4 +780,65 @@ public class MeshComponentBuildTests
 			Assert.AreEqual( Json.Serialize( new PolygonMesh() ), Json.Serialize( mesh ) );
 		}
 	}
+
+	[TestMethod]
+	public void FaceLookupsFollowHiddenAndRemovedFaces()
+	{
+		var mesh = CreateBox();
+		var faces = mesh.FaceHandles.ToArray();
+		mesh.SetFaceHidden( faces[1], true );
+		mesh.RemoveFaces( [faces[2]] );
+		mesh.Rebuild();
+
+		for ( var t = 0; t < 8; t++ )
+		{
+			var face = mesh.TriangleToFace( t );
+			Assert.IsTrue( face.IsValid, $"triangle {t}" );
+			Assert.AreNotEqual( faces[1], face );
+			Assert.AreNotEqual( faces[2], face );
+		}
+		Assert.IsFalse( mesh.TriangleToFace( 8 ).IsValid );
+		Assert.IsFalse( mesh.TriangleToFace( -1 ).IsValid );
+
+		var positions = new List<Vector3>();
+		mesh.AppendFaceVertices( faces[0], Transform.Zero, positions );
+		Assert.AreEqual( 6, positions.Count );
+		mesh.AppendFaceVertices( faces[1], Transform.Zero, positions );
+		Assert.AreEqual( 6, positions.Count );
+		Assert.IsNull( mesh.CreateFace( faces[1], Transform.Zero, Color.White ) );
+		Assert.AreEqual( 6, mesh.CreateFace( faces[0], Transform.Zero, Color.White ).Length );
+
+		var other = CreateBox();
+		other.Rebuild();
+		mesh.AppendFaceVertices( other.FaceHandles.First(), Transform.Zero, positions );
+		Assert.AreEqual( 6, positions.Count );
+	}
+
+	[TestMethod]
+	public void VertexDotsAreBuiltOnlyInVertexMode()
+	{
+		var scene = Scene.CreateEditorScene();
+		try
+		{
+			using var scope = scene.Push();
+			var component = scene.CreateObject().AddComponent<MeshComponent>();
+			component.Mesh = CreateBox();
+
+			int Count( string field ) => ((ICollection)typeof( MeshComponent ).GetField( field, BindingFlags.Instance | BindingFlags.NonPublic ).GetValue( component )).Count;
+
+			Assert.AreEqual( 8, Count( "_editorPositions" ) );
+			Assert.AreEqual( 24, Count( "_editorEdgeIndices" ) );
+			Assert.AreEqual( 0, Count( "_editorVisiblePositions" ) );
+
+			component.EditorRenderFlags = MeshComponent.MeshRenderFlags.Vertices;
+			Assert.AreEqual( 8, Count( "_editorVisiblePositions" ) );
+
+			component.EditorRenderFlags = MeshComponent.MeshRenderFlags.None;
+			Assert.AreEqual( 0, Count( "_editorVisiblePositions" ) );
+		}
+		finally
+		{
+			scene.Destroy();
+		}
+	}
 }

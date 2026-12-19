@@ -15,12 +15,12 @@ public sealed partial class PolygonMesh : IJsonConvert
 	internal Transform? TriangulationTransform { get; set; }
 	internal float CollisionTolerance { get; set; }
 
-	private readonly List<FaceHandle> _triangleFaces = new();
+	private readonly List<int> _triangleFaces = new();
 	private readonly List<FaceHandle> _badFaces = new();
 	private readonly List<int> _meshIndices = new();
 	private readonly List<Vector3> _meshVertices = new();
 	private readonly List<byte> _meshTriangleMaterials = new();
-	private readonly Dictionary<FaceHandle, FaceMesh> _meshFaces = new();
+	private FaceMesh[] _meshFaces = [];
 	private readonly Dictionary<int, Material> _materialsById = new();
 	private readonly Dictionary<string, int> _materialIdsByName = new();
 	private int _materialId = 0;
@@ -42,9 +42,8 @@ public sealed partial class PolygonMesh : IJsonConvert
 
 	private struct FaceMesh
 	{
-		public int VertexStart;
+		/// <summary>-1 for a face with no triangles: hidden, or it failed to triangulate</summary>
 		public int IndexStart;
-		public int VertexCount;
 		public int IndexCount;
 	}
 
@@ -157,11 +156,11 @@ public sealed partial class PolygonMesh : IJsonConvert
 
 	private void CacheFaceNormals()
 	{
+		var normals = new Vector3[Topology.FaceCount];
 		foreach ( var hFace in Topology.FaceHandles )
-		{
-			PlaneEquation( hFace, out var n, out _ );
-			_faceNormalCache[hFace] = n;
-		}
+			PlaneEquation( hFace, out normals[hFace.Index], out _ );
+
+		_faceNormalCache = normals;
 	}
 
 	internal void SetIndexedCornerNormals( ReadOnlySpan<System.Numerics.Vector3> normals, ReadOnlySpan<int> indices )
@@ -179,14 +178,12 @@ public sealed partial class PolygonMesh : IJsonConvert
 		}
 		finally
 		{
-			_faceNormalCache.Clear();
+			_faceNormalCache = null;
 		}
 	}
 
 	internal IEnumerable<Vector3> GetFaceVertexNormals()
 	{
-		_faceNormalCache.Clear();
-
 		CacheFaceNormals();
 
 		var normals = new List<Vector3>();
@@ -198,7 +195,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 				normals.Add( ComputeFaceVertexNormal( hEdge ) );
 		}
 
-		_faceNormalCache.Clear();
+		_faceNormalCache = null;
 
 		return normals;
 	}
@@ -622,14 +619,11 @@ public sealed partial class PolygonMesh : IJsonConvert
 	/// </summary>
 	public FaceHandle TriangleToFace( int triangle )
 	{
-		if ( triangle < 0 || triangle >= _triangleFaces.Count )
+		if ( (uint)triangle >= (uint)_triangleFaces.Count )
 			return FaceHandle.Invalid;
 
-		var hFace = _triangleFaces[triangle];
-		if ( !hFace.IsValid )
-			return FaceHandle.Invalid;
-
-		return hFace;
+		var hFace = FaceHandleFromIndex( _triangleFaces[triangle] );
+		return hFace.IsValid ? hFace : FaceHandle.Invalid;
 	}
 
 	/// <summary>
@@ -3774,8 +3768,11 @@ public sealed partial class PolygonMesh : IJsonConvert
 
 	public void ComputeFaceNormal( FaceHandle hFace, out Vector3 pOutNormal )
 	{
-		if ( _faceNormalCache.TryGetValue( hFace, out pOutNormal ) )
+		if ( _faceNormalCache is { } normals && hFace.Mesh == Topology && (uint)hFace.Index < (uint)normals.Length )
+		{
+			pOutNormal = normals[hFace.Index];
 			return;
+		}
 
 		PlaneEquation( hFace, out pOutNormal, out _ );
 	}
@@ -4572,7 +4569,8 @@ public sealed partial class PolygonMesh : IJsonConvert
 	readonly Dictionary<HalfEdgeHandle, List<MeshVertexRef>> _halfEdgeToMeshVertices = [];
 	readonly HashSet<HalfEdgeHandle> _dirtyHalfEdges = [];
 	readonly List<Submesh> _submeshes = [];
-	readonly Dictionary<FaceHandle, Vector3> _faceNormalCache = [];
+	/// <summary>By face index. Only set while a build reads face normals.</summary>
+	Vector3[] _faceNormalCache;
 
 	/// <summary>
 	/// Set once the mesh has been painted, so <see cref="UpdateVertexData"/> can patch the built buffers in place.
@@ -4739,10 +4737,8 @@ public sealed partial class PolygonMesh : IJsonConvert
 		_badFaces.Clear();
 		_meshIndices.Clear();
 		_meshVertices.Clear();
-		_meshFaces.Clear();
 		_meshTriangleMaterials.Clear();
 		_halfEdgeToMeshVertices.Clear();
-		_faceNormalCache.Clear();
 
 		// A quad face produces 4 vertices and 6 indices; use that as a rough capacity hint.
 		_meshVertices.EnsureCapacity( faceCount * 4 );
@@ -4750,8 +4746,9 @@ public sealed partial class PolygonMesh : IJsonConvert
 		_meshTriangleMaterials.EnsureCapacity( faceCount * 2 );
 		if ( _keepVertexData )
 			_halfEdgeToMeshVertices.EnsureCapacity( halfEdgeCount );
-		_meshFaces.EnsureCapacity( faceCount );
-		_faceNormalCache.EnsureCapacity( faceCount );
+		if ( _meshFaces.Length != faceCount )
+			_meshFaces = new FaceMesh[faceCount];
+		Array.Fill( _meshFaces, new FaceMesh { IndexStart = -1 } );
 
 		var submeshes = new Dictionary<int, Submesh>();
 
@@ -4789,7 +4786,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 		_submeshes.Clear();
 		_submeshes.AddRange( submeshes.Values );
 
-		_faceNormalCache.Clear();
+		_faceNormalCache = null;
 	}
 
 	ModelBuilder CreateRenderModelBuilder()
@@ -6288,7 +6285,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 			triangles.Add( b );
 			triangles.Add( c );
 
-			_triangleFaces.Add( hFace );
+			_triangleFaces.Add( hFace.Index );
 			_meshTriangleMaterials.Add( (byte)submesh.Index );
 
 			_meshIndices.Add( startCollisionVertex + faceIndices[triangle] );
@@ -6300,13 +6297,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 				uvDensity.Add( MathF.Sqrt( area / areaUV ) );
 		}
 
-		_meshFaces.Add( hFace, new FaceMesh
-		{
-			VertexCount = _meshVertices.Count - startCollisionVertex,
-			IndexCount = _meshIndices.Count - startIndex,
-			VertexStart = startCollisionVertex,
-			IndexStart = startIndex,
-		} );
+		_meshFaces[hFace.Index] = new FaceMesh { IndexStart = startIndex, IndexCount = _meshIndices.Count - startIndex };
 	}
 
 	private static float CalculateTriangleAreaUV( Vector2 a, Vector2 b, Vector2 c )
@@ -6314,10 +6305,18 @@ public sealed partial class PolygonMesh : IJsonConvert
 		return 0.5f * MathF.Abs( -b.x * a.y + c.x * a.y + a.x * b.y - c.x * b.y - a.x * c.y + b.x * c.y );
 	}
 
+	bool TryGetFaceMesh( FaceHandle face, out FaceMesh range )
+	{
+		range = default;
+		if ( face.Mesh != Topology || (uint)face.Index >= (uint)_meshFaces.Length ) return false;
+		range = _meshFaces[face.Index];
+		return range.IndexStart >= 0;
+	}
+
 	/// <summary>Append the face's triangulated positions to an existing world-space triangle list.</summary>
 	public void AppendFaceVertices( FaceHandle face, Transform transform, List<Vector3> positions )
 	{
-		if ( !_meshFaces.TryGetValue( face, out var range ) ) return;
+		if ( !TryGetFaceMesh( face, out var range ) ) return;
 
 		positions.EnsureCapacity( positions.Count + range.IndexCount );
 		var end = range.IndexStart + range.IndexCount;
@@ -6327,7 +6326,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 
 	public Vertex[] CreateFace( FaceHandle hFace, Transform transform, Color color )
 	{
-		if ( _meshFaces == null || !_meshFaces.TryGetValue( hFace, out FaceMesh faceMesh ) )
+		if ( !TryGetFaceMesh( hFace, out var faceMesh ) )
 			return null;
 
 		return Enumerable.Range( faceMesh.IndexStart, faceMesh.IndexCount )

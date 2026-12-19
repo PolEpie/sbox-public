@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
-using HalfEdgeMesh;
 
 namespace Sandbox;
 
@@ -36,7 +35,6 @@ public sealed partial class MeshComponent
 	PolygonMesh _editorMesh;
 	Model _editorModel;
 	int _editorTopologyVersion;
-	VertexHandle[] _editorVertexHandles = [];
 	readonly List<Vector3> _editorPositions = [];
 	readonly List<Vector3> _editorVisiblePositions = [];
 	readonly List<int> _editorEdgeIndices = [];
@@ -53,7 +51,6 @@ public sealed partial class MeshComponent
 		_editorVertices = null;
 		_editorMesh = null;
 		_editorModel = null;
-		_editorVertexHandles = [];
 		_editorPositions.Clear();
 		_editorVisiblePositions.Clear();
 		_editorEdgeIndices.Clear();
@@ -69,32 +66,45 @@ public sealed partial class MeshComponent
 		var geometryChanged = topologyChanged || _editorModel != Model;
 		if ( topologyChanged )
 		{
-			_editorVertexHandles = Mesh.VertexHandles.ToArray();
-			var vertexIndices = new Dictionary<VertexHandle, int>( _editorVertexHandles.Length );
-			for ( var i = 0; i < _editorVertexHandles.Length; ++i )
-				vertexIndices.Add( _editorVertexHandles[i], i );
+			// Position slot of each vertex, in VertexHandles order
+			var slots = new int[Mesh.Topology.VertexCount];
+			var count = 0;
+			foreach ( var vertex in Mesh.VertexHandles )
+				slots[vertex.Index] = count++;
+
+			CollectionsMarshal.SetCount( _editorPositions, count );
 			_editorEdgeIndices.Clear();
 			foreach ( var edge in Mesh.GetVisibleEdgeHandles() )
 			{
 				Mesh.GetEdgeVertices( edge, out var a, out var b );
-				_editorEdgeIndices.Add( vertexIndices[a] );
-				_editorEdgeIndices.Add( vertexIndices[b] );
+				_editorEdgeIndices.Add( slots[a.Index] );
+				_editorEdgeIndices.Add( slots[b.Index] );
 			}
+			_editorEdgeIndices.TrimExcess();
+		}
+
+		// The vertex dots are only drawn in vertex mode: most meshes never need their positions
+		var showVertices = EditorRenderFlags.HasFlag( MeshRenderFlags.Vertices );
+		var visibleChanged = showVertices ? geometryChanged || _editorVertices is null : _editorVisiblePositions.Count > 0;
+
+		if ( geometryChanged || visibleChanged )
+		{
+			var positions = CollectionsMarshal.AsSpan( _editorPositions );
+			_editorVisiblePositions.Clear();
+			var slot = 0;
+			foreach ( var vertex in Mesh.VertexHandles )
+			{
+				var position = Mesh.GetVertexPosition( vertex );
+				positions[slot++] = position;
+				if ( showVertices && !Mesh.IsVertexHidden( vertex ) )
+					_editorVisiblePositions.Add( position );
+			}
+			if ( !showVertices )
+				_editorVisiblePositions.TrimExcess();
 		}
 
 		if ( geometryChanged )
 		{
-			CollectionsMarshal.SetCount( _editorPositions, _editorVertexHandles.Length );
-			var positions = CollectionsMarshal.AsSpan( _editorPositions );
-			_editorVisiblePositions.Clear();
-			for ( var i = 0; i < _editorVertexHandles.Length; ++i )
-			{
-				var vertex = _editorVertexHandles[i];
-				var position = Mesh.GetVertexPosition( vertex );
-				positions[i] = position;
-				if ( !Mesh.IsVertexHidden( vertex ) )
-					_editorVisiblePositions.Add( position );
-			}
 			_editorWireframe?.MarkDirty();
 			_editorEdges?.MarkDirty();
 			_editorVertices?.MarkDirty();

@@ -29,11 +29,7 @@ partial class PolygonMesh
 		{
 			// ComputeFaceVertexNormal recomputes the plane of every face it touches, so prime the
 			// same cache Rebuild uses, and leave it as we found it.
-			foreach ( var hFace in Topology.FaceHandles )
-			{
-				PlaneEquation( hFace, out var normal, out _ );
-				_faceNormalCache[hFace] = normal;
-			}
+			CacheFaceNormals();
 
 			foreach ( var hFace in Topology.FaceHandles )
 			{
@@ -50,7 +46,7 @@ partial class PolygonMesh
 		}
 		finally
 		{
-			_faceNormalCache.Clear();
+			_faceNormalCache = null;
 		}
 
 		var baked = new List<BakedSubmesh>( groups.Count );
