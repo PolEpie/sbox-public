@@ -86,7 +86,9 @@ public class NetworkFileRoutingTest
 			File.SetLastWriteTimeUtc( other.GetFullPath( name ), File.GetLastWriteTimeUtc( source.GetFullPath( name ) ) );
 			mounted.Mount( source );
 			Assert.AreEqual( source.GetCrc( name ), Read().Large.Value.CRC );
+			other.WriteAllText( "map.vpk", "unlisted" );
 			mounted.Mount( other );
+			Assert.IsNull( GameInstanceDll.ReadNetworkFile( source, mounted, "map.vpk", cache, listed: true ).Name );
 			Assert.AreEqual( other.GetCrc( name ), Read().Large.Value.CRC );
 			mounted.UnMount( other );
 			Assert.AreEqual( source.GetCrc( name ), Read().Large.Value.CRC );
@@ -99,6 +101,100 @@ public class NetworkFileRoutingTest
 			mounted.Dispose();
 			source.Dispose();
 			other.Dispose();
+			folder.Delete( true );
+		}
+	}
+
+	[TestMethod]
+	public void WarmListingMatchesSourceOrderAndFollowsNestedPackageAndMountedChanges()
+	{
+		var folder = Directory.CreateTempSubdirectory();
+		var project = new LocalFileSystem( folder.CreateSubdirectory( "project" ).FullName );
+		var extra = new LocalFileSystem( folder.CreateSubdirectory( "extra" ).FullName );
+		project.CreateDirectory( "Code" );
+		project.CreateDirectory( "Assets" );
+		var code = project.CreateSubSystem( "Code" );
+		var assets = project.CreateSubSystem( "Assets" );
+		var package = new AggregateFileSystem();
+		var source = new AggregateFileSystem();
+		var mounted = new AggregateFileSystem();
+		try
+		{
+			package.Mount( code );
+			package.Mount( assets );
+			source.Mount( package );
+			mounted.Mount( package );
+			using var mounts = BaseFileSystem.KeepMountsStable();
+			var cache = new GameInstanceDll.HostFileCache();
+
+			const string native = "models/a.vphys_c";
+			const string small = "data/small.txt";
+			code.CreateDirectory( "Mixed" );
+			assets.CreateDirectory( "unicode" );
+			assets.CreateDirectory( "models" );
+			assets.CreateDirectory( "data" );
+			extra.CreateDirectory( "models" );
+			extra.CreateDirectory( "data" );
+			code.WriteAllText( "dup.txt", "code" );
+			assets.WriteAllText( "dup.txt", "assets" );
+			code.WriteAllText( ".hidden.txt", "hidden" );
+			code.WriteAllText( "Mixed/CaSe.TXT", "case" );
+			assets.WriteAllText( "unicode/é-Ünï.txt", "unicode" );
+			assets.WriteAllText( native, "abc" );
+			assets.WriteAllText( small, "small" );
+			extra.WriteAllText( native, "xyz" );
+			extra.WriteAllText( small, "winner" );
+			File.SetLastWriteTimeUtc( extra.GetFullPath( native ), File.GetLastWriteTimeUtc( assets.GetFullPath( native ) ) );
+
+			var first = cache.ListFiles( source, mounted );
+			CollectionAssert.AreEqual( source.FindFiles( "/", "*", true ), first.Names );
+			CollectionAssert.AreEqual( assets.ReadAllBytesArray( "dup.txt" ), first.Read( "dup.txt" ).Contents );
+			var bytes = first.Read( small ).Contents;
+			var crc = first.Read( native ).Large.Value.CRC;
+			if ( System.OperatingSystem.IsWindows() )
+			{
+				// A second open would fail. Both unchanged files must come from the directory snapshot.
+				using var locked = File.Open( assets.GetFullPath( small ), FileMode.Open, FileAccess.Read, FileShare.None );
+				using var lockedNative = File.Open( assets.GetFullPath( native ), FileMode.Open, FileAccess.Read, FileShare.None );
+				var warm = cache.ListFiles( source, mounted );
+				Assert.AreSame( bytes, warm.Read( small ).Contents );
+				Assert.AreEqual( crc, warm.Read( native ).Large.Value.CRC );
+			}
+
+			mounted.Mount( extra );
+			var shadowed = cache.ListFiles( source, mounted );
+			Assert.AreEqual( extra.GetCrc( native ), shadowed.Read( native ).Large.Value.CRC );
+			CollectionAssert.AreEqual( bytes, shadowed.Read( small ).Contents );
+
+			code.WriteAllText( "added.txt", "new" );
+			assets.DeleteFile( small );
+			extra.DeleteFile( small );
+			var path = assets.GetFullPath( "dup.txt" );
+			var stamp = File.GetLastWriteTimeUtc( path );
+			assets.WriteAllText( "dup.txt", "ASSETS" );
+			File.SetLastWriteTimeUtc( path, stamp );
+			cache.Invalidate( "/dup.txt" );
+			var after = cache.ListFiles( source, mounted );
+			CollectionAssert.AreEqual( source.FindFiles( "/", "*", true ), after.Names );
+			Assert.IsTrue( after.Names.Contains( "added.txt" ) );
+			Assert.IsFalse( after.Names.Contains( small ) );
+			CollectionAssert.AreEqual( assets.ReadAllBytesArray( "dup.txt" ), after.Read( "dup.txt" ).Contents );
+
+			assets.WriteAllBytes( small, new byte[65536] );
+			extra.WriteAllText( small, "winner" );
+			Assert.AreEqual( extra.GetCrc( small ), cache.ListFiles( source, mounted ).Read( small ).Large.Value.CRC );
+			extra.DeleteFile( small );
+			Assert.AreEqual( 65536L, cache.ListFiles( source, mounted ).Read( small ).Large.Value.Size );
+		}
+		finally
+		{
+			mounted.Dispose();
+			source.Dispose();
+			package.Dispose();
+			code.Dispose();
+			assets.Dispose();
+			project.Dispose();
+			extra.Dispose();
 			folder.Delete( true );
 		}
 	}

@@ -73,8 +73,12 @@ internal sealed class LocalSubFileSystem( PhysicalFileSystem physical, UPath roo
 
 		// Core and addon mounts normally enumerate a subdirectory of the game root.
 		var prefix = path == UPath.Root ? "/" : path.FullName + "/";
-		return new FileSystemEnumerable<UPath>( ConvertPathToInternal( path ),
-			( ref FileSystemEntry entry ) => RelativePath( prefix, ref entry ), new EnumerationOptions
+		return EnumerateFiles<UPath>( ConvertPathToInternal( path ), ( ref FileSystemEntry entry ) => RelativePath( prefix, ref entry ) );
+	}
+
+	internal static FileSystemEnumerable<T> EnumerateFiles<T>( string root, FileSystemEnumerable<T>.FindTransform transform )
+	{
+		return new FileSystemEnumerable<T>( root, transform, new EnumerationOptions
 			{
 				RecurseSubdirectories = true,
 				AttributesToSkip = 0,
@@ -85,7 +89,7 @@ internal sealed class LocalSubFileSystem( PhysicalFileSystem physical, UPath roo
 		};
 	}
 
-	static UPath RelativePath( string prefix, ref FileSystemEntry entry )
+	internal static string RelativePath( string prefix, ref FileSystemEntry entry )
 	{
 		// RootDirectory may include a trailing separator. Prefix all results with a single slash.
 		var directory = entry.Directory[entry.RootDirectory.Length..].TrimStart( '\\' );
@@ -98,6 +102,6 @@ internal sealed class LocalSubFileSystem( PhysicalFileSystem physical, UPath roo
 			path[directory.Length + prefix.Length] = '/';
 		}
 		entry.FileName.CopyTo( path[(length - entry.FileName.Length)..] );
-		return new UPath( new string( path ) );
+		return new string( path );
 	}
 }
