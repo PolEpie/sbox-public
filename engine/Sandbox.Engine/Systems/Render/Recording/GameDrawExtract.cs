@@ -674,6 +674,19 @@ internal static class GameDrawExtract
 		}
 	}
 
+	/// <summary>
+	/// Let go of a custom object that's gone. <see cref="Retire"/> would, but only runs when a frame is extracted: with no
+	/// scene drawn (the editor's last scene closed) the object, and its closed scene through it, stayed in the list for good.
+	/// </summary>
+	internal static void Forget( SceneCustomObject custom )
+	{
+		// Off the main thread the next extract's Retire drops it
+		if ( custom.DrawSlots is null || !ThreadSafe.IsMainThread ) return;
+
+		custom.DrawSlots = null;
+		tracked.Remove( custom );
+	}
+
 	/// <summary>Let go of every recording and slot, at shutdown or when the game goes.</summary>
 	internal static void Shutdown()
 	{
