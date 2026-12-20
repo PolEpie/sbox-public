@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Borealis.Source2.Models;
 
 namespace ResourceTests;
@@ -248,6 +250,51 @@ public class ProceduralMeshBufferTests
 		CollectionAssert.AreEqual( System.Runtime.InteropServices.MemoryMarshal.AsBytes( vertices.AsSpan() ).ToArray(), vb.Data );
 		CollectionAssert.AreEqual( indices.Select( i => (uint)i ).ToArray(), Enumerable.Range( 0, ib.Count ).Select( i => ib[i] ).ToArray() );
 		Assert.AreEqual( 6, mesh.DrawCalls.Single().IndexCount );
+	}
+
+	[MethodImpl( MethodImplOptions.NoInlining )]
+	static WeakReference DataOf( ModelFile file ) => new( file.Meshes.Single().VertexBuffers.Single().Data );
+
+	/// <summary>
+	/// The renderer lets go of its copy of an unchanged mesh's buffers once uploaded, and reads them from the mesh again.
+	/// </summary>
+	[TestMethod]
+	public void RenderModelLetsGoOfItsCopyOfAnUnchangedMesh()
+	{
+		var vertices = Strip( 5 );
+		var model = Model.Builder.AddMesh( MeshOf( vertices, [0, 1, 2, 2, 3, 4] ) ).Create();
+
+		var file = model.ReadRenderModel( null );
+		var copy = DataOf( file );
+		file.ReleaseBuffers();
+		GC.Collect();
+
+		Assert.IsFalse( copy.IsAlive );
+		CollectionAssert.AreEqual( MemoryMarshal.AsBytes( vertices.AsSpan() ).ToArray(), file.Meshes.Single().VertexBuffers.Single().Data );
+	}
+
+	/// <summary>
+	/// A mesh written after the renderer shared its bytes changes while drawn: later reads keep their own copy.
+	/// </summary>
+	[TestMethod]
+	public void RenderModelKeepsItsCopyOfARewrittenMesh()
+	{
+		var source = MeshOf( Strip( 5 ), [0, 1, 2, 2, 3, 4] );
+		var model = Model.Builder.AddMesh( source ).Create();
+
+		model.ReadRenderModel( null ).ReleaseBuffers();
+		var rewritten = At( -10, -10, 1 );
+		source.SetVertexBufferData( new[] { rewritten }.AsSpan() );
+
+		var file = model.ReadRenderModel( null );
+		var copy = DataOf( file );
+		file.ReleaseBuffers();
+		GC.Collect();
+
+		Assert.IsTrue( copy.IsAlive );
+		var first = MemoryMarshal.AsBytes( new[] { rewritten }.AsSpan() ).ToArray();
+		CollectionAssert.AreEqual( first, ((byte[])copy.Target).Take( first.Length ).ToArray() );
+		GC.KeepAlive( file );
 	}
 
 	[TestMethod]

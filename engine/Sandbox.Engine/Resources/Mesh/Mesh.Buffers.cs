@@ -76,22 +76,40 @@ internal sealed class MeshBuffers
 		return true;
 	}
 
-	/// <summary>Geometry for a renderer model, independent of later writes to these buffers.</summary>
-	public (MeshVertexBuffer[] Vertices, MeshIndexBuffer[] Indices) SnapshotRenderBuffers()
+	/// <summary>
+	/// Geometry for a renderer model, independent of later writes to these buffers. <paramref name="releasable"/>: the
+	/// renderer may let go of the copy once uploaded and read the mesh's bytes again later.
+	/// </summary>
+	public (MeshVertexBuffer[] Vertices, MeshIndexBuffer[] Indices) SnapshotRenderBuffers( bool releasable = false )
 	{
-		// The source is mutable, so the renderer must keep this snapshot rather than reloading from the mesh.
-		var vb = Vertices;
-		var ib = Indices;
-		MeshVertexBuffer[] streams = vb.IsValid ? new MeshVertexBuffer[1 + (AdditionalStreams?.Count ?? 0)] : [];
-		for ( int i = 0; i < streams.Length; i++ )
+		// A releasable snapshot rereads the bytes it was made from, so they're marked shared: a later write to the mesh
+		// goes to a copy and leaves them as snapshotted. A buffer locked now, or written after an earlier snapshot shared
+		// it (a mesh that changes while drawn), keeps its copy instead.
+		lock ( this )
 		{
-			var stream = i == 0 ? vb : AdditionalStreams[i - 1];
-			streams[i] = new( stream.ElementCount, stream.ElementSize, stream.Fields, stream.Data.ToArray() );
+			var vb = Vertices;
+			var ib = Indices;
+			MeshVertexBuffer[] streams = vb.IsValid ? new MeshVertexBuffer[1 + (AdditionalStreams?.Count ?? 0)] : [];
+			for ( int i = 0; i < streams.Length; i++ )
+			{
+				var stream = i == 0 ? vb : AdditionalStreams[i - 1];
+				streams[i] = new( stream.ElementCount, stream.ElementSize, stream.Fields, stream.Data.ToArray() )
+				{
+					Again = Reread( stream.Data, releasable && !stream.IsLocked && !stream.Rewritten )
+				};
+			}
+			return (
+				streams,
+				ib.IsValid ? [new( ib.ElementCount, sizeof( int ), ib.Data.ToArray() ) { Again = Reread( ib.Data, releasable && !ib.IsLocked && !ib.Rewritten ) }] : []
+			);
 		}
-		return (
-			streams,
-			ib.IsValid ? [new( ib.ElementCount, sizeof( int ), ib.Data.ToArray() )] : []
-		);
+
+		static Func<byte[]> Reread( NativeBytes bytes, bool share )
+		{
+			if ( !share ) return null;
+			bytes.Shared = true;
+			return bytes.ToArray;
+		}
 	}
 
 	/// <summary>

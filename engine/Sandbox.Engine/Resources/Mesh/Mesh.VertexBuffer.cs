@@ -136,8 +136,21 @@ namespace Sandbox
 	internal struct VertexBufferHandle
 	{
 		public readonly bool IsValid => _data != null;
+		public readonly bool IsLocked => _locked;
 		public readonly int ElementCount => _elementCount;
 		public readonly int ElementSize => _elementSize;
+
+		/// <summary>Written after a renderer snapshot shared its bytes: the mesh changes while it is drawn, so later snapshots keep their own copy.</summary>
+		public readonly bool Rewritten => _rewritten;
+		private bool _rewritten;
+
+		/// <summary>Call before a write: bytes a renderer snapshot may read again are left to it and the buffer continues on a copy.</summary>
+		internal void Unshare()
+		{
+			if ( _data is not { Shared: true } ) return;
+			_data = _data.Clone();
+			_rewritten = true;
+		}
 
 		/// <summary>The buffer's bytes: <see cref="ElementCount"/> vertices of <see cref="ElementSize"/> bytes. Keep it alive while reading its span.</summary>
 		internal readonly NativeBytes Data => _data;
@@ -696,6 +709,7 @@ namespace Sandbox
 		{
 			lock ( Buffers )
 			{
+				vb.Unshare();
 				vb.SetData( data, elementOffset );
 			}
 		}
@@ -744,6 +758,7 @@ namespace Sandbox
 
 			lock ( Buffers )
 			{
+				vb.Unshare();
 				data = vb.Lock<T>( elementCount ?? vb.ElementCount, elementOffset );
 				bytes = vb.Data;
 			}

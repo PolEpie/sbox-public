@@ -13,6 +13,18 @@ namespace Sandbox
 		public readonly bool IsLocked => _locked;
 		public readonly int ElementCount => _elementCount;
 
+		/// <summary>Written after a renderer snapshot shared its bytes: the mesh changes while it is drawn, so later snapshots keep their own copy.</summary>
+		public readonly bool Rewritten => _rewritten;
+		private bool _rewritten;
+
+		/// <summary>Call before a write: bytes a renderer snapshot may read again are left to it and the buffer continues on a copy.</summary>
+		internal void Unshare()
+		{
+			if ( _data is not { Shared: true } ) return;
+			_data = _data.Clone();
+			_rewritten = true;
+		}
+
 		/// <summary>The buffer's indices' bytes. Keep it alive while reading its span.</summary>
 		internal readonly NativeBytes Data => _data;
 
@@ -285,7 +297,7 @@ namespace Sandbox
 		/// </summary>
 		public void SetIndexBufferData( List<int> data, int elementOffset = 0 )
 		{
-			ib.SetData( CollectionsMarshal.AsSpan( data ), elementOffset );
+			SetIndexBufferData( CollectionsMarshal.AsSpan( data ), elementOffset );
 		}
 
 		/// <summary>
@@ -295,6 +307,7 @@ namespace Sandbox
 		{
 			lock ( Buffers )
 			{
+				ib.Unshare();
 				ib.SetData( data, elementOffset );
 			}
 		}
@@ -328,6 +341,7 @@ namespace Sandbox
 
 			lock ( Buffers )
 			{
+				ib.Unshare();
 				data = ib.Lock( elementCount ?? ib.ElementCount, elementOffset );
 				bytes = ib.Data;
 			}

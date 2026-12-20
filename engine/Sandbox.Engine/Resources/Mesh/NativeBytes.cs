@@ -26,6 +26,21 @@ internal sealed unsafe class NativeBytes
 	/// <summary>The bytes; valid while this is alive.</summary>
 	public Span<byte> Span => new( pointer, Length );
 
+	/// <summary>
+	/// Set once a renderer snapshot may read these bytes again later (<see cref="MeshBuffers.SnapshotRenderBuffers"/>):
+	/// a write to the buffer then goes to a copy, so the snapshot's bytes never change.
+	/// </summary>
+	public bool Shared;
+
+	/// <summary>A copy of the bytes, outside the managed heap.</summary>
+	public NativeBytes Clone()
+	{
+		var copy = new NativeBytes( Length );
+		Span.CopyTo( copy.Span );
+		GC.KeepAlive( this );
+		return copy;
+	}
+
 	/// <summary>A managed copy of the bytes.</summary>
 	public byte[] ToArray()
 	{
