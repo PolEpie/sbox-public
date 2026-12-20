@@ -44,14 +44,15 @@ public sealed class SceneModelInstances : SceneObject
 	public int Count => instances.Length;
 
 	/// <summary>
-	/// Fades the instances out with horizontal distance from the camera, dithered, and culls them past its end: none by default.
+	/// Fades the instances out with horizontal distance from the camera, dithered, from <see cref="RangedFloat.Min"/> to
+	/// <see cref="RangedFloat.Max"/>, and culls them past it. A max of 0 (the default) fades nothing.
 	/// </summary>
-	internal Borealis.DistanceFade Fade
+	public RangedFloat FadeDistance
 	{
 		get;
 		set
 		{
-			if ( field == value ) return;
+			if ( field.Min == value.Min && field.Max == value.Max ) return;
 			field = value;
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 		}
@@ -115,7 +116,7 @@ public sealed class SceneModelInstances : SceneObject
 
 		// The arrays are replaced whole by each SetInstances and never changed, so the render object takes them as they are
 		if ( (change & Rendering.SceneObjectChange.Instances) != 0 ) drawn.Adopt( instances, tints );
-		if ( (change & Rendering.SceneObjectChange.Settings) != 0 ) drawn.Fade = Fade;
+		if ( (change & Rendering.SceneObjectChange.Settings) != 0 ) drawn.Fade = new Borealis.DistanceFade( FadeDistance.Min, FadeDistance.Max );
 		render.WriteInstances( this, drawn, change );
 	}
 }
