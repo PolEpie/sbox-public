@@ -2,6 +2,7 @@ using Borealis.Gpu;
 using Borealis.Vulkan;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace Borealis.Backend.Upscalers;
 
@@ -22,6 +23,7 @@ public enum TemporalUpscalerKind
 public sealed unsafe class TemporalUpscaler : IDisposable
 {
 	const string LibraryName = "borealis_upscalers";
+	internal const uint Nvidia = 0x10DE;
 
 	/// <summary>The images a frame's upscale reads and writes, as the library takes them.</summary>
 	[StructLayout( LayoutKind.Sequential )]
@@ -51,6 +53,7 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 
 	static readonly object loadLock = new();
 	static nint library;
+	static string libraryPath;
 	static bool tried;
 	static delegate* unmanaged< DeviceInfo*, delegate* unmanaged< int, byte*, void >, int > load;
 	static delegate* unmanaged< uint, uint, uint, uint, int, int, nint > fsr3Create;
@@ -109,6 +112,7 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 				}
 
 				library = handle;
+				libraryPath = path;
 				return true;
 			}
 
@@ -146,12 +150,41 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 		return Names( ( p, n ) => dlssInstanceExtensions( p, n ) );
 	}
 
-	/// <summary>Optional Vulkan device extensions requested by DLSS for this adapter.</summary>
-	public static IReadOnlyList<string> DlssDeviceExtensions( nint instance, nint physicalDevice )
+	/// <summary>Optional Vulkan device extensions requested by DLSS for this adapter. Starts NGX, which can take over a second.</summary>
+	public static IReadOnlyList<string> DlssDeviceExtensions( nint instance, nint physicalDevice, AdapterInfo adapter )
 	{
-		if ( !Load() ) return [];
+		if ( adapter.VendorId != Nvidia || !Load() ) return [];
 		var loader = (ulong)Device.LoaderProcAddr;
 		return Names( ( p, n ) => dlssDeviceExtensions( (ulong)instance, loader, (ulong)physicalDevice, p, n ) );
+	}
+
+	/// <summary>The size and time of the upscaler library and the DLSS library beside it: different once either is updated.</summary>
+	internal static string LibraryStamp
+	{
+		get
+		{
+			if ( !Load() ) return "none";
+			return $"{Stamp( libraryPath )} {Stamp( Path.Combine( Path.GetDirectoryName( libraryPath ), "nvngx_dlss.dll" ) )}";
+
+			static string Stamp( string path ) => new FileInfo( path ) is { Exists: true } file ? $"{file.Length:x}-{file.LastWriteTimeUtc.Ticks:x}" : "none";
+		}
+	}
+
+	static Task ngxStart;
+
+	/// <summary>
+	/// Runs <paramref name="work"/> and asks whether <paramref name="gpu"/> has DLSS on a worker, so neither the settings nor
+	/// the first upscaled frame waits for NGX to start. NGX takes one caller at a time: <see cref="SupportsDlss"/>, which
+	/// everything else using it asks first, waits for this. Wait for the task before disposing the device.
+	/// </summary>
+	internal static Task StartNgx( Device gpu, Action work )
+	{
+		if ( !Load() ) return null;
+		return ngxStart = Task.Run( () =>
+		{
+			work();
+			DlssCapabilityOf( gpu );
+		} );
 	}
 
 	delegate int NameQuery( byte* names, int capacity );
@@ -196,8 +229,15 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Device, DlssCapability> dlssCapabilities = new();
 	sealed record DlssCapability( bool Supported );
 
-	static bool SupportsDlss( Device gpu ) => gpu.Adapter.VendorId == 0x10DE && dlssCapabilities.GetValue( gpu,
-		static device => new DlssCapability( dlssSupported( (ulong)device.Native.Instance, (ulong)device.Native.PhysicalDevice ) != 0 ) ).Supported;
+	static bool SupportsDlss( Device gpu )
+	{
+		if ( gpu.Adapter.VendorId != Nvidia ) return false;
+		if ( ngxStart is { } start ) Task.WaitAny( start );
+		return DlssCapabilityOf( gpu ).Supported;
+	}
+
+	static DlssCapability DlssCapabilityOf( Device gpu ) => dlssCapabilities.GetValue( gpu,
+		static device => new DlssCapability( dlssSupported( (ulong)device.Native.Instance, (ulong)device.Native.PhysicalDevice ) != 0 ) );
 
 	/// <summary>
 	/// Creates a context for the given render and display sizes. Returns null if unsupported, if native creation fails (see

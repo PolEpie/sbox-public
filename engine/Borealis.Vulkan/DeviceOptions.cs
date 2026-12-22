@@ -198,9 +198,9 @@ public sealed class DeviceOptions
 
 	/// <summary>
 	/// Device extensions to enable where the device has them, asked for once the adapter is chosen: given the
-	/// <c>VkInstance</c> and <c>VkPhysicalDevice</c>, as a vendor upscaler asks for its own. Null for none.
+	/// <c>VkInstance</c>, the <c>VkPhysicalDevice</c> and what it is, as a vendor upscaler asks for its own. Null for none.
 	/// </summary>
-	public Func<nint, nint, IReadOnlyList<string>> OptionalDeviceExtensions { get; init; }
+	public Func<nint, nint, AdapterInfo, IReadOnlyList<string>> OptionalDeviceExtensions { get; init; }
 
 	/// <summary>Pipeline cache data saved from <see cref="Device.GetPipelineCacheData"/>, or null.</summary>
 	public byte[] PipelineCacheData { get; init; }
