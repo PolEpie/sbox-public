@@ -268,7 +268,13 @@ static class StartupLoadProject
 		// Go through and compile all assets
 		Step( "Compiling shaders" );
 		await CompileAllShaders();
-		await GameSlangShaders.StartupAsync();
+
+		Step( "Compiling project shaders" );
+		await GameSlangShaders.StartupAsync( ( message, fraction ) =>
+		{
+			EditorSplashScreen.SetMessage( message );
+			StepProgress( fraction );
+		} );
 
 		Step( "Compiling assets" );
 		await EditorContentBuild.Startup( project );

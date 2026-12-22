@@ -324,20 +324,33 @@ public static class OfflineShaders
 	/// <see cref="CompileGameShaderAsync"/> for every <c>.shader</c> (Slang or VFX) under a game project's folder <paramref name="folder"/>
 	/// (its assets), up to <paramref name="maxConcurrentSources"/> at a time. Returns how many didn't fully compile. <paramref name="finished"/> is told each shader
 	/// that compiled or failed, with what its compile logged: <paramref name="log"/> has every shader's lines interleaved.
+	/// <paramref name="progress"/> receives the longest-running shader (null when done), processed count including cache
+	/// hits, and total. Calls are serialized but may come from any thread.
 	/// </summary>
 	public static async Task<int> CompileGameShadersAsync( string game, string folder, Action<string> log, int maxConcurrentSources,
-		Action<string, OfflineResult, IReadOnlyList<string>> finished = null, CancellationToken cancel = default )
+		Action<string, OfflineResult, IReadOnlyList<string>> finished = null, CancellationToken cancel = default, Action<string, int, int> progress = null )
 	{
 		if ( !Directory.Exists( folder ) ) return 0;
 		var sources = ModuleSources( folder ).Where( f => !IsHidden( folder, f ) ).ToList();
 		RemoveStaleCompiles( sources.Select( Path.GetDirectoryName ), log );
 		var failed = 0;
+		var done = 0;
+		var running = progress is null ? null : new List<string>();
 		using var gate = new SemaphoreSlim( maxConcurrentSources, maxConcurrentSources );
 		await Task.WhenAll( sources.Select( async s =>
 		{
 			await gate.WaitAsync( cancel ).ConfigureAwait( false );
 			try
 			{
+				if ( running is not null )
+				{
+					lock ( running )
+					{
+						running.Add( s );
+						if ( running.Count == 1 ) progress( s, done, sources.Count );
+					}
+				}
+
 				var lines = new List<string>();
 				var result = await CompileGameShaderAsync( game, s, line =>
 				{
@@ -345,9 +358,22 @@ public static class OfflineShaders
 					log?.Invoke( line );
 				} ).ConfigureAwait( false );
 				if ( result == OfflineResult.Failed ) Interlocked.Increment( ref failed );
-				if ( result is not (OfflineResult.Compiled or OfflineResult.Failed) ) return;
-				log?.Invoke( $"{Path.GetRelativePath( folder, s ).Replace( '\\', '/' )}: {result}" );
-				finished?.Invoke( s, result, lines );
+				if ( result is OfflineResult.Compiled or OfflineResult.Failed )
+				{
+					log?.Invoke( $"{Path.GetRelativePath( folder, s ).Replace( '\\', '/' )}: {result}" );
+					finished?.Invoke( s, result, lines );
+				}
+
+				if ( running is not null )
+				{
+					lock ( running )
+					{
+						running.Remove( s );
+						done++;
+						if ( running.Count > 0 || done == sources.Count )
+							progress( running.FirstOrDefault(), done, sources.Count );
+					}
+				}
 			}
 			finally
 			{
