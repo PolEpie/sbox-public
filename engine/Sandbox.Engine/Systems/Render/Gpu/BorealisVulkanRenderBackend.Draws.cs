@@ -671,8 +671,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 	(BufferHandle Transforms, (BufferHandle Buffer, long Offset) Ids) UploadTransforms( ReadOnlySpan<Transform> transforms )
 	{
 		var upload = Recording.AllocateUpload( transforms.Length * TransformSize, TransformSize );
-		var entries = MemoryMarshal.Cast<byte, Rendering.GpuInstanceTransform>( upload.Data );
-		for ( int i = 0; i < transforms.Length; i++ ) entries[i] = InstanceTransform( transforms[i] );
+		WriteInstanceTransforms( transforms, MemoryMarshal.Cast<byte, Rendering.GpuInstanceTransform>( upload.Data ) );
 
 		var first = (int)(upload.Offset / TransformSize);
 		return (upload.Buffer, InstanceIds( first, transforms.Length ));
@@ -761,6 +760,31 @@ internal sealed partial class BorealisVulkanRenderBackend
 	}
 
 	static readonly string[] CullPlaneNames = ["CullPlane0", "CullPlane1", "CullPlane2", "CullPlane3"];
+
+	/// <summary>Instances each thread writes at a time; a draw of no more is written on the calling thread.</summary>
+	internal const int InstancesPerJob = 1024;
+
+	/// <summary>Writes each transform's <see cref="InstanceTransform"/>, large draws across threads.</summary>
+	internal static unsafe void WriteInstanceTransforms( ReadOnlySpan<Transform> transforms, Span<Rendering.GpuInstanceTransform> entries )
+	{
+		if ( entries.Length < transforms.Length ) throw new ArgumentException( "Not enough room for every transform", nameof( entries ) );
+
+		fixed ( Transform* from = transforms )
+		fixed ( Rendering.GpuInstanceTransform* to = entries )
+		{
+			var job = new InstanceTransformJob( from, to );
+			if ( transforms.Length <= InstancesPerJob ) job.Process( 0, transforms.Length );
+			else JobDispatcher.ForBatched( transforms.Length, job, InstancesPerJob );
+		}
+	}
+
+	readonly unsafe struct InstanceTransformJob( Transform* from, Rendering.GpuInstanceTransform* to ) : JobDispatcher.IBatchJob
+	{
+		public void Process( int start, int endExclusive )
+		{
+			for ( int i = start; i < endExclusive; i++ ) to[i] = InstanceTransform( from[i] );
+		}
+	}
 
 	/// <summary>
 	/// <see cref="Rendering.GpuInstanceTransform.From"/>'s entry, made straight from the transform's rotation, scale and position:

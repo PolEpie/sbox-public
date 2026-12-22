@@ -209,8 +209,7 @@ internal sealed partial class BorealisVulkanRenderBackend
 		if ( count <= 0 )
 		{
 			var upload = list.AllocateUpload( transforms.Length * TransformSize, TransformSize );
-			var entries = MemoryMarshal.Cast<byte, Rendering.GpuInstanceTransform>( upload.Data );
-			for ( int i = 0; i < transforms.Length; i++ ) entries[i] = InstanceTransform( transforms[i] );
+			WriteInstanceTransforms( transforms, MemoryMarshal.Cast<byte, Rendering.GpuInstanceTransform>( upload.Data ) );
 			first = (int)(upload.Offset / TransformSize);
 			chunk = upload.Buffer;
 			set = TransformSet( ownParameters, chunk );
