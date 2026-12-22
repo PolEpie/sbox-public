@@ -133,14 +133,23 @@ internal static class CompileCache
 /// file (<see cref="SlangOutput.SourceOf"/>) <c>&lt;p&gt;/shaders/tint.slangh</c> under the folder its package's files were written
 /// to. A file elsewhere has no name, and its entry isn't kept.
 /// </summary>
-internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string moduleDirectory, string packageRoot = null )
+/// <remarks>
+/// Search paths from <paramref name="engineFolders"/> on are the open projects' and change place with which project is open. Files
+/// there are named <c>&lt;r&gt;/shaders/tint.slangh</c> under the module's own <paramref name="contentRoot"/>, or
+/// <c>&lt;c&gt;/tint.slangh</c> for the first content folder that has one, so opening another project doesn't make entries stale.
+/// </remarks>
+internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string moduleDirectory, string packageRoot = null, string contentRoot = null, int engineFolders = int.MaxValue )
 {
 	public string Name( string path )
 	{
 		var full = Path.GetFullPath( path );
 		for ( int i = 0; i < searchPaths.Count; i++ )
 		{
-			if ( Under( full, searchPaths[i] ) is { } relative ) return $"<{i}>/{relative}";
+			if ( i >= engineFolders && Under( full, contentRoot ) is { } own ) return $"<r>/{own}";
+			if ( Under( full, searchPaths[i] ) is not { } relative ) continue;
+			// Another content folder's file of the same path hides this one: only its place tells them apart
+			var hidden = i < engineFolders || !string.Equals( InContent( relative ), Path.Combine( searchPaths[i], relative ), StringComparison.OrdinalIgnoreCase );
+			return hidden ? $"<{i}>/{relative}" : $"<c>/{relative}";
 		}
 
 		if ( Under( full, moduleDirectory ) is { } local ) return $"<m>/{local}";
@@ -151,9 +160,23 @@ internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string
 	{
 		if ( name.StartsWith( "<m>/", StringComparison.Ordinal ) ) return Path.Combine( moduleDirectory, name[4..] );
 		if ( name.StartsWith( "<p>/", StringComparison.Ordinal ) ) return packageRoot is null ? null : Path.Combine( packageRoot, name[4..] );
+		if ( name.StartsWith( "<r>/", StringComparison.Ordinal ) ) return contentRoot is null ? null : Path.Combine( contentRoot, name[4..] );
+		if ( name.StartsWith( "<c>/", StringComparison.Ordinal ) ) return InContent( name[4..] );
 		var end = name.IndexOf( ">/", StringComparison.Ordinal );
 		if ( !name.StartsWith( '<' ) || end < 0 || !int.TryParse( name.AsSpan( 1, end - 1 ), out var index ) || index >= searchPaths.Count ) return null;
 		return Path.Combine( searchPaths[index], name[(end + 2)..] );
+	}
+
+	/// <summary>The file at <paramref name="relative"/> in the first content folder that has it, as an include finds it, or null.</summary>
+	string InContent( string relative )
+	{
+		for ( int i = engineFolders; i < searchPaths.Count; i++ )
+		{
+			var file = Path.Combine( searchPaths[i], relative );
+			if ( File.Exists( file ) ) return file;
+		}
+
+		return null;
 	}
 
 	/// <summary>The path of <paramref name="full"/> under <paramref name="folder"/>, with forward slashes, or null when it isn't under it.</summary>

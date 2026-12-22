@@ -118,6 +118,58 @@ public class SlangOutputTests
 		}
 	}
 
+	/// <summary>
+	/// A game's compile stays current when an addon of it is opened instead, which puts the addon's content before the
+	/// game's; a file of the same path in the addon isn't taken for the game's.
+	/// </summary>
+	[TestMethod]
+	public void OpeningAnotherProjectKeepsCompilesCurrent()
+	{
+		string Add( string path, string text )
+		{
+			var file = Path.Combine( folder, path.Replace( '/', Path.DirectorySeparatorChar ) );
+			Directory.CreateDirectory( Path.GetDirectoryName( file ) );
+			File.WriteAllText( file, text );
+			return file;
+		}
+
+		var module = Add( "game/shaders/hull.shader", Text );
+		var own = Add( "game/shaders/base/motion.hlsl", "game" );
+		var asset = Add( "game/models/tint.hlsl", "game asset" );
+		var shared = Add( "library/shaders/noise.hlsl", "library" );
+		Add( "addon/shaders/base/motion.hlsl", "addon" );
+		var engine = Add( "core/shaders/sbox/pass.slangh", "engine" );
+		var (game, addon, library) = (Path.Combine( folder, "game" ), Path.Combine( folder, "addon" ), Path.Combine( folder, "library" ));
+
+		var roots = SlangCompiler.ContentRoots;
+		try
+		{
+			var compiler = new SlangCompiler( folder, [Path.Combine( folder, "core", "shaders" )] );
+			foreach ( var (first, then) in new[] { (new[] { library, game }, new[] { library, addon, game }), ([addon, game, library], [game, library]) } )
+			{
+				SlangCompiler.ContentRoots = first;
+				var paths = compiler.Paths( module );
+				var files = new[] { module, own, asset, shared, engine };
+				var names = files.Select( paths.Name ).ToArray();
+				Assert.AreEqual( "<0>/sbox/pass.slangh", names[^1] );
+				SlangCompiler.ContentRoots = then;
+				CollectionAssert.AreEqual( files, names.Select( compiler.Paths( module ).Resolve ).Select( Path.GetFullPath ).ToArray(), string.Join( "; ", names ) );
+			}
+
+			// An addon's shader reading the game's file its own content hides, and the game's text where a new file now hides it
+			SlangCompiler.ContentRoots = [addon, game, library];
+			var other = compiler.Paths( Add( "addon/shaders/map.shader", Text ) );
+			Assert.AreEqual( own, Path.GetFullPath( other.Resolve( other.Name( own ) ) ) );
+			var noise = other.Name( shared );
+			var hiding = Add( "addon/shaders/noise.hlsl", "addon" );
+			Assert.AreEqual( hiding, Path.GetFullPath( other.Resolve( noise ) ), "found as an include finds it" );
+		}
+		finally
+		{
+			SlangCompiler.ContentRoots = roots;
+		}
+	}
+
 	[TestMethod]
 	public void WritersOfOneFileDontCollide()
 	{
