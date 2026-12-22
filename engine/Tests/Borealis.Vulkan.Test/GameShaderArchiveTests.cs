@@ -130,6 +130,54 @@ public class GameShaderArchiveTests
 	}
 
 	[TestMethod]
+	[DataRow( 1 )]
+	[DataRow( 2 )]
+	public async Task ProjectShaderProgressCountsParallelAndCachedSources( int workers )
+	{
+		var game = Path.GetDirectoryName( Fixtures.Core );
+		var folder = Fixtures.Folder( $"{nameof( ProjectShaderProgressCountsParallelAndCachedSources )}-{workers}" );
+		try
+		{
+			var sources = new[] { "first.shader", "second.shader", "third.shader" }.Select( name => Path.Combine( folder, name ) ).ToArray();
+			foreach ( var source in sources )
+			{
+				File.Delete( SlangOutput.PathOf( source ) );
+				File.WriteAllText( source, """
+					#include "sbox/pass.slangh"
+					Mode( Default );
+					RWStructuredBuffer<uint> g_Output : register(u0);
+					[shader("compute")]
+					[numthreads(1,1,1)]
+					void MainCs() { g_Output[0] = 42; }
+					""" );
+			}
+
+			foreach ( var cached in new[] { false, true } )
+			{
+				var reports = new List<(string Active, int Done, int Total)>();
+				var cooked = new System.Collections.Concurrent.ConcurrentBag<string>();
+				var failed = await OfflineShaders.CompileGameShadersAsync( game, folder, null, workers,
+					finished: ( path, _, _ ) => cooked.Add( path ),
+					progress: ( path, done, total ) => reports.Add( (path, done, total) ) );
+
+				Assert.AreEqual( 0, failed );
+				CollectionAssert.AreEquivalent( cached ? Array.Empty<string>() : sources, cooked.ToArray() );
+				CollectionAssert.AreEqual( new[] { 0, 1, 2, 3 }, reports.Select( r => r.Done ).ToArray() );
+				Assert.IsTrue( reports.All( r => r.Total == sources.Length ) );
+				Assert.IsTrue( reports.Take( sources.Length ).All( r => sources.Contains( r.Active ) ) );
+				Assert.IsNull( reports[^1].Active );
+			}
+
+			Assert.AreEqual( 0, await OfflineShaders.CompileGameShadersAsync( game, folder, null, workers,
+				finished: ( _, _, _ ) => Assert.Fail( "A cached scan without progress must not recook shaders." ) ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	[TestMethod]
 	public void MalformedArchiveStageReportsOnceAcrossDraws()
 	{
 		var core = ContentFiles.FindGame().Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );

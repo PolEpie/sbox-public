@@ -76,7 +76,7 @@ internal static class GameSlangShaders
 	/// shader includes a header by its content path, and what a compile names the sources it embeds by. Every compile of a
 	/// project's shaders must see the same roots, or each rewrites the other's compiled file.
 	/// </summary>
-	internal static void UseProjectContentRoots() => SlangCompiler.ContentRoots = Folders().ToList();
+	internal static IReadOnlyList<string> UseProjectContentRoots() => SlangCompiler.ContentRoots = Folders().ToList();
 
 	/// <summary>
 	/// Whether the file at <paramref name="file"/> is shader source (<c>.slang</c>, <c>.slangh</c>, any <c>.shader</c>, or the
@@ -117,11 +117,24 @@ internal static class GameSlangShaders
 		await DescribeAsync( recompile: true );
 	}
 
-	/// <summary>As the project loads: its Slang compiled, and what its surfaces' classes are made from noted.</summary>
-	internal static async Task StartupAsync()
+	/// <summary>
+	/// As the project loads: its Slang compiled, and what its surfaces' classes are made from noted. <paramref name="progress"/>
+	/// is told what's compiling and the fraction done, on the calling thread.
+	/// </summary>
+	internal static async Task StartupAsync( Action<string, float> progress )
 	{
 		OfflineShaders.GameWarning ??= message => Log.Warning( message );
-		await CompileAsync();
+
+		// Compile threads only note the latest progress; the splash screen is drawn from this one
+		Tuple<string, float> latest = null;
+		var compile = CompileAsync( progress: ( message, fraction ) => Interlocked.Exchange( ref latest, Tuple.Create( message, fraction ) ) );
+		while ( await Task.WhenAny( compile, Task.Delay( 100 ) ) != compile )
+		{
+			if ( Interlocked.Exchange( ref latest, null ) is { } now ) progress( now.Item1, now.Item2 );
+		}
+
+		await compile;
+		progress( "Reading shader metadata", 1f );
 		await DescribeAsync( recompile: false );
 	}
 
@@ -138,17 +151,26 @@ internal static class GameSlangShaders
 	}
 
 	/// <summary>Compile every active project's Slang shaders whose offline compile is missing or out of date; how many failed.</summary>
-	internal static async Task<int> CompileAsync( CancellationToken cancel = default )
+	internal static async Task<int> CompileAsync( CancellationToken cancel = default, Action<string, float> progress = null )
 	{
-		UseProjectContentRoots();
 		var failed = 0;
 		do
 		{
 			again = false;
 			failed = 0;
-			foreach ( var folder in Folders() )
+			var folders = UseProjectContentRoots();
+			for ( int i = 0; i < folders.Count; i++ )
 			{
-				failed += await Task.Run( () => OfflineShaders.CompileGameShadersAsync( GameFolder, folder, Report, SlangWorkers.WorkerLimit, Finished, cancel ), cancel );
+				var folder = folders[i];
+				void Progressed( string path, int done, int total )
+				{
+					var message = path is null
+						? $"Project shaders: {done}/{total} processed"
+						: $"Project shaders: {done}/{total} processed — Working on {Path.GetRelativePath( folder, path ).Replace( '\\', '/' )}";
+					progress( message, (i + (float)done / total) / folders.Count );
+				}
+
+				failed += await Task.Run( () => OfflineShaders.CompileGameShadersAsync( GameFolder, folder, Report, SlangWorkers.WorkerLimit, Finished, cancel, progress is null ? null : Progressed ), cancel );
 			}
 		}
 		while ( again && !cancel.IsCancellationRequested );
