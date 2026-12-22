@@ -347,16 +347,34 @@ static class StartupLoadProject
 		options.SingleThreaded = false;
 		options.ConsoleOutput = false;
 
-		FastTimer timer = FastTimer.StartNew();
-		for ( int i = 0; i < gr.Length; i++ )
-		{
-			var (asset, sourcePath) = gr[i];
-
-			EditorSplashScreen.SetMessage( $"Compiling shader {i + 1}/{gr.Length} {asset.RelativePath}" );
-			StepProgress( (float)i / gr.Length );
-
+		foreach ( var (asset, sourcePath) in gr )
 			ShaderUpgrade.WarnIfLegacy( sourcePath, asset.RelativePath );
-			var result = await ShaderCompile.Compile( sourcePath, asset.RelativePath, options, default );
+
+		var limit = Borealis.Slang.Native.SlangWorkers.WorkerLimit;
+		using var gate = new SemaphoreSlim( limit, limit );
+		async Task<(Asset Asset, string SourcePath, ShaderCompile.Results Result)> Compile( Asset asset, string sourcePath )
+		{
+			await gate.WaitAsync();
+			try
+			{
+				return (asset, sourcePath, await Task.Run( () => ShaderCompile.Compile( sourcePath, asset.RelativePath, options, default ) ));
+			}
+			finally
+			{
+				gate.Release();
+			}
+		}
+
+		EditorSplashScreen.SetMessage( $"Compiling shaders (0/{gr.Length})" );
+		var finished = 0;
+		await foreach ( var compile in Task.WhenEach( gr.Select( x => Compile( x.Asset, x.SourcePath ) ) ) )
+		{
+			var (asset, sourcePath, result) = await compile;
+			finished++;
+
+			EditorSplashScreen.SetMessage( $"Compiled {asset.RelativePath} ({finished}/{gr.Length})" );
+			StepProgress( (float)finished / gr.Length );
+
 			if ( !result.Success ) ShaderCompiles.Failed( sourcePath, result );
 
 			// A device of its own (Borealis.Vulkan) may already hold the compile this replaced. Not mat_reloadshaders: native reads
