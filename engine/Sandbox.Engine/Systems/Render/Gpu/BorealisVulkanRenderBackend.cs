@@ -55,6 +55,9 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 	readonly Dictionary<uint, string> names = new();
 	readonly ShaderAttributes lowered = new();
 
+	// NGX starting on a worker, using the device
+	System.Threading.Tasks.Task ngxStart;
+
 	GpuCommandList list;
 	GpuCommandList lendNext;
 	bool lent;
@@ -144,6 +147,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 	public static BorealisVulkanRenderBackend Create( bool validation = false, Action<DeviceMessage> message = null, bool source2Names = true, bool presentation = false, bool frames = false, bool markers = false, string pipelineCacheFolder = null, bool gpuAssisted = false, bool syncValidation = false, bool gpuAssistedDescriptors = false, bool passMarkers = false, bool gpuDiagnostics = false, string crashDumpFolder = null, VulkanDeviceRequirements required = null )
 	{
 		using var timing = ProfileScope.Open( "BorealisVulkanRenderBackend.Create" );
+		var dlssExtensions = frames ? new Borealis.Backend.Upscalers.DlssExtensionCache( pipelineCacheFolder ) : null;
 
 		var gpu = GpuDevice.Create( new DeviceOptions
 		{
@@ -174,7 +178,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 			CrashDumpFolder = crashDumpFolder,
 
 			OptionalInstanceExtensions = frames ? Borealis.Backend.Upscalers.TemporalUpscaler.DlssInstanceExtensions() : null,
-			OptionalDeviceExtensions = frames ? Borealis.Backend.Upscalers.TemporalUpscaler.DlssDeviceExtensions : null,
+			OptionalDeviceExtensions = dlssExtensions is null ? null : dlssExtensions.Get,
 		} );
 
 		Borealis.Source2.Compression.Meshopt.Profiler = gpu.Profiler;
@@ -183,7 +187,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		gpu.ReplaceAfterSeconds = 1;
 		try
 		{
-			return new BorealisVulkanRenderBackend( gpu, ownsDevice: true ) { followsFrames = frames };
+			return new BorealisVulkanRenderBackend( gpu, ownsDevice: true ) { followsFrames = frames, ngxStart = dlssExtensions?.Refresh( gpu ) };
 		}
 		catch ( Exception e )
 		{
@@ -3980,6 +3984,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 	public void Dispose()
 	{
 		System.Threading.Interlocked.Exchange( ref pipelineCacheSave, null )?.Wait();
+		if ( ngxStart is not null ) System.Threading.Tasks.Task.WaitAny( ngxStart );
 		if ( MaterialSunShadows.Resolve?.Target == this ) MaterialSunShadows.Resolve = null;
 		if ( MaterialStencil.Resolve?.Target == this ) MaterialStencil.Resolve = null;
 		BaseFileSystem.FileWritten -= shaderFileWritten;

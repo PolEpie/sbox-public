@@ -147,7 +147,7 @@ public class TemporalUpscalerTests : GpuTest
 		Assert.AreEqual( Device.Adapter.HostHiddenMemory, TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Fsr3 ), "FSR3 wherever the device has memory the host can't map" );
 		using var dlss = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Dlss, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
 		Assert.IsNull( dlss );
-		Assert.AreEqual( 0, TemporalUpscaler.DlssDeviceExtensions( Device.Native.Instance, Device.Native.PhysicalDevice ).Count );
+		Assert.AreEqual( 0, TemporalUpscaler.DlssDeviceExtensions( Device.Native.Instance, Device.Native.PhysicalDevice, Device.Adapter ).Count );
 	}
 
 	/// <summary>

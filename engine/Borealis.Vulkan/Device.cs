@@ -788,9 +788,12 @@ public sealed unsafe partial class Device : IDisposable
 		if ( e12.values[VkPhysicalDeviceVulkan12Features.ShaderFloat16] == 0 && deviceExtensions.Contains( "VK_AMD_gpu_shader_half_float" ) )
 			extensions.Add( "VK_AMD_gpu_shader_half_float" );
 
-		foreach ( var name in options.OptionalDeviceExtensions?.Invoke( Instance.Instance, PhysicalDevice ) ?? [] )
+		using ( Enter( "Query Optional Extensions" ) )
 		{
-			if ( deviceExtensions.Contains( name ) && !extensions.Contains( name ) ) extensions.Add( name );
+			foreach ( var name in options.OptionalDeviceExtensions?.Invoke( Instance.Instance, PhysicalDevice, Adapter ) ?? [] )
+			{
+				if ( deviceExtensions.Contains( name ) && !extensions.Contains( name ) ) extensions.Add( name );
+			}
 		}
 
 		// NGX allocates addressable memory when it requests this extension. Enable the Vulkan 1.2 feature
