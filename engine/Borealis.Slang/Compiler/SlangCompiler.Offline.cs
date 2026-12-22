@@ -311,8 +311,14 @@ public sealed partial class SlangCompiler
 	/// outside every one, its own folder.
 	/// </summary>
 	static string PackageRoot( string source ) =>
-		SlangOutput.ExtractedRootOf( source ) ?? ContentRoots.Where( r => !string.IsNullOrEmpty( r ) && DependencyPaths.Under( source, r ) is not null ).Select( r => Path.GetFullPath( r ).TrimEnd( '\\', '/' ) ).OrderByDescending( r => r.Length ).FirstOrDefault()
-		?? Path.GetDirectoryName( source );
+		SlangOutput.ExtractedRootOf( source ) ?? ContentRootOf( source ) ?? Path.GetDirectoryName( source );
+
+	/// <summary>The innermost of <see cref="ContentRoots"/> holding <paramref name="source"/>, or null.</summary>
+	static string ContentRootOf( string source )
+	{
+		source = Path.GetFullPath( source );
+		return ContentRoots.Where( r => !string.IsNullOrEmpty( r ) && DependencyPaths.Under( source, r ) is not null ).Select( r => Path.GetFullPath( r ).TrimEnd( '\\', '/' ) ).OrderByDescending( r => r.Length ).FirstOrDefault();
+	}
 
 	/// <summary>
 	/// The combinations of a pass module's combos that <see cref="CompileCacheAsync"/> compiles for a stage: one mode at a
