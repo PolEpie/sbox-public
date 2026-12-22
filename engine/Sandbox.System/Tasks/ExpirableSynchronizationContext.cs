@@ -77,12 +77,17 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 	private int _currentlyProcessingThreadCount;
 	public bool WarnNonYieldingTasks { get; }
 
+	/// <summary>Released for each callback posted, for threads that wait for one. Null when whoever processes the queue polls it.</summary>
+	internal SemaphoreSlim Posted { get; }
+
 	/// <param name="warnNonYieldingTasks">If true, warn when tasks don't yield after <see cref="MaxTimeBetweenYieldsMillis"/>.</param>
-	public ExpirableSynchronizationContext( bool warnNonYieldingTasks )
+	/// <param name="posted"><see cref="Posted"/></param>
+	public ExpirableSynchronizationContext( bool warnNonYieldingTasks, SemaphoreSlim posted = null )
 	{
 		SetWaitNotificationRequired();
 
 		WarnNonYieldingTasks = warnNonYieldingTasks;
+		Posted = posted;
 
 		if ( WarnNonYieldingTasks )
 		{
@@ -383,7 +388,7 @@ internal class ExpirableSynchronizationContext : SynchronizationContext
 
 		var data = new Data( d, state, isCancelled ? this : target, TaskServices.Current() );
 
-		target.m_queue.Writer.TryWrite( data );
+		if ( target.m_queue.Writer.TryWrite( data ) ) target.Posted?.Release();
 	}
 
 	/// <summary>

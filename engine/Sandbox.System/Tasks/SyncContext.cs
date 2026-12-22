@@ -29,7 +29,7 @@ internal static partial class SyncContext
 		if ( MainThread != null ) return;
 
 		MainThread = new ExpirableSynchronizationContext( false );
-		WorkerThread = new ExpirableSynchronizationContext( true );
+		WorkerThread = new ExpirableSynchronizationContext( true, Tasks.WorkerThread.Posted );
 
 		SynchronizationContext.SetSynchronizationContext( MainThread );
 	}
@@ -44,6 +44,7 @@ internal static partial class SyncContext
 	{
 		MainThread = Reset( MainThread );
 		WorkerThread = Reset( WorkerThread );
+		Tasks.WorkerThread.WakeAll();
 	}
 
 	/// <summary>
@@ -66,7 +67,7 @@ internal static partial class SyncContext
 
 	private static ExpirableSynchronizationContext Reset( ExpirableSynchronizationContext oldInstance )
 	{
-		var newInstance = new ExpirableSynchronizationContext( oldInstance.WarnNonYieldingTasks );
+		var newInstance = new ExpirableSynchronizationContext( oldInstance.WarnNonYieldingTasks, oldInstance.Posted );
 
 		if ( SynchronizationContext.Current == oldInstance )
 		{
