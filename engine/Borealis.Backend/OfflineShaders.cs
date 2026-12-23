@@ -259,10 +259,19 @@ public static class OfflineShaders
 		return Convert.ToHexString( SHA256.HashData( stream ) );
 	}
 
+	/// <summary>
+	/// The folder a file is written in before it's moved into place, on the same drive. Beside it when null or it gives null.
+	/// The editor watches a project's content, and would take a temporary file there as a change to it.
+	/// </summary>
+	public static Func<string, string> TemporaryFolder { get; set; }
+
 	internal static void WriteAtomic( string path, byte[] data )
 	{
-		Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) ) );
-		var temporary = path + "." + Guid.NewGuid().ToString( "N" ) + ".tmp";
+		var folder = Path.GetDirectoryName( Path.GetFullPath( path ) );
+		Directory.CreateDirectory( folder );
+		var temporaryFolder = TemporaryFolder?.Invoke( path ) ?? folder;
+		Directory.CreateDirectory( temporaryFolder );
+		var temporary = Path.Combine( temporaryFolder, $"{Path.GetFileName( path )}.{Guid.NewGuid():N}.tmp" );
 		try
 		{
 			File.WriteAllBytes( temporary, data );
