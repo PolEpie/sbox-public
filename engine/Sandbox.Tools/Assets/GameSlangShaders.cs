@@ -118,24 +118,49 @@ internal static class GameSlangShaders
 	}
 
 	/// <summary>
-	/// As the project loads: its Slang compiled, and what its surfaces' classes are made from noted. <paramref name="progress"/>
-	/// is told what's compiling and the fraction done, on the calling thread.
+	/// Whether <paramref name="source"/>'s compile can be drawn with, however old the engine it's from: it loads, and the
+	/// shader hasn't been edited since, so what materials set still fits it.
 	/// </summary>
-	internal static async Task StartupAsync( Action<string, float> progress )
+	internal static bool CanDraw( string source )
+	{
+		try
+		{
+			var compiled = SlangOutput.PathOf( source );
+			if ( !File.Exists( compiled ) || File.GetLastWriteTimeUtc( compiled ) < File.GetLastWriteTimeUtc( source ) ) return false;
+			Borealis.ShaderRuntime.PrecompiledShaderArchive.Load( compiled );
+			return true;
+		}
+		catch ( Exception e ) when ( e is InvalidDataException or IOException or UnauthorizedAccessException )
+		{
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// As the project loads: its out of date shaders compiled while the editor opens, their materials drawing with the
+	/// compile they had until then, and what its surfaces' classes are made from noted.
+	/// </summary>
+	internal static void Startup()
 	{
 		OfflineShaders.GameWarning ??= message => Log.Warning( message );
+		running = StartupAsync();
+	}
 
-		// Compile threads only note the latest progress; the splash screen is drawn from this one
-		Tuple<string, float> latest = null;
-		var compile = CompileAsync( progress: ( message, fraction ) => Interlocked.Exchange( ref latest, Tuple.Create( message, fraction ) ) );
-		while ( await Task.WhenAny( compile, Task.Delay( 100 ) ) != compile )
+	static async Task StartupAsync()
+	{
+		var timer = FastTimer.StartNew();
+		try
 		{
-			if ( Interlocked.Exchange( ref latest, null ) is { } now ) progress( now.Item1, now.Item2 );
+			await CompileAsync();
+			await DescribeAsync( recompile: false );
+		}
+		catch ( Exception e )
+		{
+			Log.Error( e, "Couldn't compile the project's shaders" );
+			return;
 		}
 
-		await compile;
-		progress( "Reading shader metadata", 1f );
-		await DescribeAsync( recompile: false );
+		if ( timer.ElapsedSeconds > 2 ) Log.Info( $"Compiled the project's shaders in the background in {timer.ElapsedSeconds:0.0}s" );
 	}
 
 	static async Task DescribeAsync( bool recompile )
@@ -151,26 +176,16 @@ internal static class GameSlangShaders
 	}
 
 	/// <summary>Compile every active project's Slang shaders whose offline compile is missing or out of date; how many failed.</summary>
-	internal static async Task<int> CompileAsync( CancellationToken cancel = default, Action<string, float> progress = null )
+	internal static async Task<int> CompileAsync( CancellationToken cancel = default )
 	{
 		var failed = 0;
 		do
 		{
 			again = false;
 			failed = 0;
-			var folders = UseProjectContentRoots();
-			for ( int i = 0; i < folders.Count; i++ )
+			foreach ( var folder in UseProjectContentRoots() )
 			{
-				var folder = folders[i];
-				void Progressed( string path, int done, int total )
-				{
-					var message = path is null
-						? $"Project shaders: {done}/{total} processed"
-						: $"Project shaders: {done}/{total} processed — Working on {Path.GetRelativePath( folder, path ).Replace( '\\', '/' )}";
-					progress( message, (i + (float)done / total) / folders.Count );
-				}
-
-				failed += await Task.Run( () => OfflineShaders.CompileGameShadersAsync( GameFolder, folder, Report, SlangWorkers.WorkerLimit, Finished, cancel, progress is null ? null : Progressed ), cancel );
+				failed += await Task.Run( () => OfflineShaders.CompileGameShadersAsync( GameFolder, folder, Report, SlangWorkers.WorkerLimit, Finished, cancel ), cancel );
 			}
 		}
 		while ( again && !cancel.IsCancellationRequested );
@@ -196,7 +211,11 @@ internal static class GameSlangShaders
 			RenderBackend.ShaderCompiledEverywhere( Path.GetRelativePath( folder, path ).Replace( '\\', '/' ), File.ReadAllBytes( SlangOutput.PathOf( path ) ) );
 		}
 
-		MainThread.Queue( () => ShaderCompiles.Finished( path, result != OfflineResult.Failed, log ) );
+		MainThread.Queue( () =>
+		{
+			if ( result == OfflineResult.Compiled ) EditorContentBuild.Published( [SlangOutput.PathOf( path )] );
+			ShaderCompiles.Finished( path, result != OfflineResult.Failed, log );
+		} );
 	}
 
 	/// <summary>A project folder's Slang files to ship: sources, headers and their offline compiles, as (absolute, relative) paths.</summary>
