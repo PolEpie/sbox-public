@@ -131,7 +131,10 @@ internal static class EditorContentBuild
 	/// </summary>
 	static bool publishing;
 
-	static void Published( IReadOnlyList<string> paths )
+	/// <summary>
+	/// The asset system takes these files as built, so writing them doesn't count as a change to build.
+	/// </summary>
+	internal static void Published( IReadOnlyList<string> paths )
 	{
 		publishing = true;
 		try { IAssetSystem.RegisterBuildOutputs( string.Join( "\n", paths ) ); }
