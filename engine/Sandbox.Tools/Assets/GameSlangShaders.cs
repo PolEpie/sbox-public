@@ -76,7 +76,22 @@ internal static class GameSlangShaders
 	/// shader includes a header by its content path, and what a compile names the sources it embeds by. Every compile of a
 	/// project's shaders must see the same roots, or each rewrites the other's compiled file.
 	/// </summary>
-	internal static IReadOnlyList<string> UseProjectContentRoots() => SlangCompiler.ContentRoots = Folders().ToList();
+	internal static IReadOnlyList<string> UseProjectContentRoots()
+	{
+		var folders = Folders().ToList();
+		SlangCompiler.ContentRoots = folders;
+
+		// Compiles run on workers, so the projects are read here. Not the content build's staging, which it empties
+		var temporaries = Project.All.Where( p => p.Active && p.HasAssetsPath() )
+			.Select( p => (Assets: Path.GetFullPath( p.GetAssetsPath() ) + Path.DirectorySeparatorChar, Temporary: Path.Combine( Sandbox.ContentBuild.ContentRoots.ProjectState( p.GetRootPath() ), "shaders" )) )
+			.ToArray();
+		OfflineShaders.TemporaryFolder = file =>
+		{
+			var path = Path.GetFullPath( file );
+			return temporaries.FirstOrDefault( x => path.StartsWith( x.Assets, StringComparison.OrdinalIgnoreCase ) ).Temporary;
+		};
+		return folders;
+	}
 
 	/// <summary>
 	/// Whether the file at <paramref name="file"/> is shader source (<c>.slang</c>, <c>.slangh</c>, any <c>.shader</c>, or the

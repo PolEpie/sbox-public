@@ -149,17 +149,7 @@ public sealed partial class PassModules
 			UsesStandardSurface = module.UsesStandardSurface,
 			GpuDrivenReadsDrawIds = module.GeneratesGpuDriven && EmbeddedGpuDriven.ReadsDrawIds( module.Text )
 		};
-		var bytes = PrecompiledShaderArchive.Write( runtime, sources );
-		var temporary = output + "." + Guid.NewGuid().ToString( "N" ) + ".tmp";
-		try
-		{
-			File.WriteAllBytes( temporary, bytes );
-			File.Move( temporary, output, overwrite: true );
-		}
-		finally
-		{
-			if ( File.Exists( temporary ) ) File.Delete( temporary );
-		}
+		OfflineShaders.WriteAtomic( output, PrecompiledShaderArchive.Write( runtime, sources ) );
 	}
 
 	static IEnumerable<Dictionary<string, int>> ExportCombinations( IReadOnlyList<PassCombo> combos )
