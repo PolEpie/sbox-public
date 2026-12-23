@@ -131,7 +131,10 @@ internal static class EditorContentBuild
 	/// </summary>
 	static bool publishing;
 
-	static void Published( IReadOnlyList<string> paths )
+	/// <summary>
+	/// The asset system takes these files as built, so writing them doesn't count as a change to build.
+	/// </summary>
+	internal static void Published( IReadOnlyList<string> paths )
 	{
 		// A material's generated texture keeps its name when its image changes, and the material then isn't compiled again:
 		// nothing else reloads one that's loaded. Before the resources reload, so they find the new one

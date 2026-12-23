@@ -15,9 +15,25 @@ internal static class WorkerThread
 	public static bool HasStarted => _sWorkerTasks != null;
 
 	/// <summary>
+	/// Released for each callback posted to <see cref="SyncContext.WorkerThread"/>, waking one worker. Not a timer: Windows
+	/// rounds a 1 ms wait up to its 15.6 ms tick.
+	/// </summary>
+	[SkipHotload]
+	internal static readonly SemaphoreSlim Posted = new( 0 );
+
+	/// <summary>
+	/// Has every worker look at the queue again, after <see cref="SyncContext.WorkerThread"/> is replaced: one can have been
+	/// woken for a callback that had moved to the new instance, and found the old one expired.
+	/// </summary>
+	internal static void WakeAll()
+	{
+		if ( _sWorkerTasks is { } workers ) Posted.Release( workers.Length );
+	}
+
+	/// <summary>
 	/// Starts a bunch of long-running tasks in the worker thread pool that
-	/// keep calling <see cref="ExpirableSynchronizationContext.ProcessQueue"/> on
-	/// <see cref="SyncContext.WorkerThread"/>.
+	/// call <see cref="ExpirableSynchronizationContext.ProcessQueue"/> on
+	/// <see cref="SyncContext.WorkerThread"/> when something is posted to it.
 	/// </summary>
 	/// <exception cref="InvalidOperationException">Thrown if tasks are already running.</exception>
 	public static void Start()
@@ -49,16 +65,13 @@ internal static class WorkerThread
 	{
 		var ct = _sCts.Token;
 
-		// Unlike Task.Delay, waiting on a PeriodicTimer doesn't allocate every tick
-		using var timer = new PeriodicTimer( TimeSpan.FromMilliseconds( 1 ) );
-
 		while ( !ct.IsCancellationRequested )
 		{
 			SyncContext.WorkerThread.ProcessQueue();
 
 			try
 			{
-				await timer.WaitForNextTickAsync( ct );
+				await Posted.WaitAsync( ct );
 			}
 			catch ( OperationCanceledException )
 			{

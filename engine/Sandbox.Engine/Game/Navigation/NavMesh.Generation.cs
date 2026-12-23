@@ -55,7 +55,7 @@ public sealed partial class NavMesh
 
 	private MeshWork Target => next ?? live;
 
-	private readonly TileJob[] jobs = new TileJob[MaxBuilds];
+	private readonly TileJob[] jobs = new TileJob[Math.Max( MaxBuilds, LoadingQueue )];
 	private int failedBuilds;
 
 	// Builders own tens of MiB of working arrays each. They go when a navmesh is cleared (a
@@ -73,6 +73,11 @@ public sealed partial class NavMesh
 
 	// Loading a map overlaps tile geometry and builder scratch space with texture and model uploads.
 	internal static int TileBudget( int available, bool loadingGame ) => loadingGame ? Math.Min( available, 8 ) : available;
+
+	// Tiles are handed out once a frame and most build in less, so a load queues more than it runs at once. A waiting tile
+	// holds its geometry but no builder.
+	private static int LoadingQueue => TileBudget( MaxBuilds, loadingGame: true ) * 4;
+	private static readonly TaskScheduler loadingScheduler = new ConcurrentExclusiveSchedulerPair( TaskScheduler.Default, TileBudget( MaxBuilds, loadingGame: true ) ).ConcurrentScheduler;
 
 	private static void RunBuild( TileJob job )
 	{
@@ -372,7 +377,8 @@ public sealed partial class NavMesh
 		}
 		UpdateGeneratedLinks( work );
 
-		var budget = TileBudget( jobs.Length, LoadingScreen.IsVisible && !Application.IsEditor && !Application.IsDedicatedServer && !Application.IsHeadless );
+		var loadingGame = LoadingScreen.IsVisible && !Application.IsEditor && !Application.IsDedicatedServer && !Application.IsHeadless;
+		var budget = loadingGame ? LoadingQueue : MaxBuilds;
 		int taken = work.Abandoned ? 0 : work.Mesh.TakeJobs( jobs.AsSpan( 0, Math.Max( 0, budget - work.Builds.Count ) ) );
 
 		// Bodies are judged once per batch; a tag changed meanwhile counts from the next
@@ -397,7 +403,7 @@ public sealed partial class NavMesh
 
 			Interlocked.Increment( ref runningBuilds );
 			Interlocked.Exchange( ref lastBuildStart, System.Diagnostics.Stopwatch.GetTimestamp() );
-			var task = Task.Run( () => RunBuild( job ) );
+			var task = Task.Factory.StartNew( () => RunBuild( job ), CancellationToken.None, TaskCreationOptions.DenyChildAttach, loadingGame ? loadingScheduler : TaskScheduler.Default );
 			work.Builds.Add( new TileBuild( job, task, vertices, indices ) );
 		}
 		relevantBodies.Clear();

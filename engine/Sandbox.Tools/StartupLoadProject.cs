@@ -267,14 +267,8 @@ static class StartupLoadProject
 
 		// Go through and compile all assets
 		Step( "Compiling shaders" );
-		await CompileAllShaders();
-
-		Step( "Compiling project shaders" );
-		await GameSlangShaders.StartupAsync( ( message, fraction ) =>
-		{
-			EditorSplashScreen.SetMessage( message );
-			StepProgress( fraction );
-		} );
+		await CompileUndrawableShaders();
+		GameSlangShaders.Startup();
 
 		Step( "Compiling assets" );
 		await EditorContentBuild.Startup( project );
@@ -344,10 +338,10 @@ static class StartupLoadProject
 	}
 
 	/// <summary>
-	/// At some point we'll figure out how to do resources so they'll compile properly.
-	/// Until then.. this is what we got.
+	/// Compile the project's shaders that nothing can draw with until they are: drawing without one fails the frame.
+	/// Those only out of date compile once the editor is open (<see cref="GameSlangShaders.Startup"/>).
 	/// </summary>
-	static async Task CompileAllShaders()
+	static async Task CompileUndrawableShaders()
 	{
 		var projectDir = Path.GetFullPath( Project.Current.RootDirectory.FullName );
 
@@ -364,6 +358,11 @@ static class StartupLoadProject
 			.Select( x => (Asset: x, SourcePath: x.GetSourceFile( true )) )
 			.Where( x => !string.IsNullOrEmpty( x.SourcePath ) && Path.GetFullPath( x.SourcePath ).StartsWith( projectDir, StringComparison.OrdinalIgnoreCase ) )
 			.ToArray();
+
+		foreach ( var (asset, sourcePath) in gr )
+			ShaderUpgrade.WarnIfLegacy( sourcePath, asset.RelativePath );
+
+		gr = await Task.Run( () => gr.Where( x => !GameSlangShaders.CanDraw( x.SourcePath ) ).ToArray() );
 		if ( gr.Length == 0 ) return;
 
 		var options = new ShaderCompileOptions();
@@ -371,16 +370,36 @@ static class StartupLoadProject
 		options.SingleThreaded = false;
 		options.ConsoleOutput = false;
 
-		FastTimer timer = FastTimer.StartNew();
-		for ( int i = 0; i < gr.Length; i++ )
+		var limit = Borealis.Slang.Native.SlangWorkers.WorkerLimit;
+		using var gate = new SemaphoreSlim( limit, limit );
+		async Task<(Asset Asset, string SourcePath, ShaderCompile.Results Result)> Compile( Asset asset, string sourcePath )
 		{
-			var (asset, sourcePath) = gr[i];
+			await gate.WaitAsync();
+			try
+			{
+				return (asset, sourcePath, await Task.Run( () => ShaderCompile.Compile( sourcePath, asset.RelativePath, options, default ) ));
+			}
+			finally
+			{
+				gate.Release();
+			}
+		}
 
-			EditorSplashScreen.SetMessage( $"Compiling shader {i + 1}/{gr.Length} {asset.RelativePath}" );
-			StepProgress( (float)i / gr.Length );
+		var tasks = gr.Select( x => Compile( x.Asset, x.SourcePath ) ).ToArray();
+		var pending = 0;
+		var finished = 0;
+		EditorSplashScreen.SetMessage( $"Project shaders: 0/{gr.Length} processed — Working on {gr[0].Asset.RelativePath}" );
+		await foreach ( var compile in Task.WhenEach( tasks ) )
+		{
+			var (asset, sourcePath, result) = await compile;
+			finished++;
 
-			ShaderUpgrade.WarnIfLegacy( sourcePath, asset.RelativePath );
-			var result = await ShaderCompile.Compile( sourcePath, asset.RelativePath, options, default );
+			while ( pending < tasks.Length && tasks[pending].IsCompleted ) pending++;
+			EditorSplashScreen.SetMessage( pending < tasks.Length
+				? $"Project shaders: {finished}/{gr.Length} processed — Working on {gr[pending].Asset.RelativePath}"
+				: $"Project shaders: {finished}/{gr.Length} processed" );
+			StepProgress( (float)finished / gr.Length );
+
 			if ( !result.Success ) ShaderCompiles.Failed( sourcePath, result );
 
 			// A device of its own (Borealis.Vulkan) may already hold the compile this replaced. Not mat_reloadshaders: native reads
