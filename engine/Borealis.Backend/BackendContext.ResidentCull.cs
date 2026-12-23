@@ -49,12 +49,12 @@ internal sealed partial class BackendContext
 		public int Slots, Candidates;
 		public int[] Counts = [];
 		public uint[] Words = [];
-		public int HiZSlots;
+		public int HiZSlots, HiZDeferrable;
 		(int First, int Count)[] hiZRuns = [];
 		public ReadOnlySpan<(int First, int Count)> SecondPhase => HiZ && Budgeted ? hiZRuns.AsSpan( 0, Plan.Runs.Length ) : default;
 
-		// Grouped plans have no extra meshlet runs. Each candidate needs at most one command, in its
-		// batch's ordinary run. Count even the batches of groups that span runs and can't be rejected.
+		// Each candidate needs at most one command in its batch's ordinary run, besides its meshlets' (FinishBudget).
+		// Count even the batches of groups that span runs and can't be rejected.
 		static int[] HiZCounts( GpuDrivenPlan plan )
 		{
 			var counts = new int[plan.Runs.Length];
@@ -85,7 +85,7 @@ internal sealed partial class BackendContext
 			Candidates -= count;
 			Counts[group.Run] -= count;
 			if ( HiZ ) hiZRuns[group.Run].Count -= group.HiZCount;
-			if ( group.CompactRun >= 0 ) Counts[group.CompactRun] -= count;
+			if ( group.CompactRun >= 0 ) Counts[group.CompactRun] -= group.CompactCount;
 		}
 
 		public void FinishBudget()
@@ -94,15 +94,20 @@ internal sealed partial class BackendContext
 			// count still tells recording to skip the pipeline bind and indirect draw.
 			Slots = 0;
 			HiZSlots = 0;
+			HiZDeferrable = 0;
 			for ( int i = 0; i < Plan.Runs.Length; i++ )
 			{
 				Words[i * 2] = (uint)Slots;
 				Slots += Math.Max( 1, Counts[i] );
 				if ( !HiZ ) continue;
+				HiZDeferrable += hiZRuns[i].Count;
+
+				// History can leave any entry's meshlets for the second phase
+				if ( Plan.Compacted[i] ) hiZRuns[i].Count = Counts[i];
 				hiZRuns[i].First = HiZSlots;
 				HiZSlots += hiZRuns[i].Count;
 			}
-			if ( HiZSlots == 0 ) HiZ = false;
+			if ( HiZDeferrable == 0 ) HiZ = false;
 		}
 	}
 
@@ -150,7 +155,7 @@ internal sealed partial class BackendContext
 		var commands = (fragmentWords + (ids ? slots * 4 : 0) + 15) & ~15;
 		var bytes = (commands + slots * GpuDrivenTables.CommandStride + 15) & ~15;
 		var tail = hiz ? bytes : 0;
-		if ( hiz ) bytes += HiZTailBytes( plan.Runs.Length * MultiDraw.Size, work.Budgeted ? work.HiZSlots : fragments );
+		if ( hiz ) bytes += HiZTailBytes( plan.Runs.Length * MultiDraw.Size, work.Budgeted ? work.HiZDeferrable : fragments );
 		return (bytes, runs, listed, instances, fragmentWords, commands, tail, hizFirstSlot);
 	}
 
@@ -635,7 +640,7 @@ internal sealed partial class BackendContext
 	{
 		var tables = device.GpuDrivenTables;
 
-		// Items by plan, in order of first appearance; a plan's views after one another
+		// Views by plan, in order of first appearance
 		residentItems.Clear();
 		foreach ( var work in group )
 		{
@@ -653,6 +658,15 @@ internal sealed partial class BackendContext
 
 		group.Clear();
 		group.AddRange( residentOrdered );
+
+		// Then an item per plan, or more where it has more views than one takes
+		residentItems.Clear();
+		for ( int w = 0, itemViews = 0; w < group.Count; w++, itemViews++ )
+		{
+			if ( w > 0 && itemViews < ResidentItemViews && ReferenceEquals( group[w].Plan, group[w - 1].Plan ) ) continue;
+			residentItems.Add( group[w].Plan );
+			itemViews = 0;
+		}
 
 		// Listing views go last. Their compaction and meshlet passes allocate slots from the run counts before
 		// squeeze reduces them.
@@ -707,7 +721,7 @@ internal sealed partial class BackendContext
 		{
 			var work = group[w];
 			var plan = work.Plan;
-			if ( item < 0 || !ReferenceEquals( residentItems[item], plan ) )
+			if ( item < 0 || items[item].Views == ResidentItemViews || !ReferenceEquals( residentItems[item], plan ) )
 			{
 				item++;
 				entries = (entries + 63) & ~63u;

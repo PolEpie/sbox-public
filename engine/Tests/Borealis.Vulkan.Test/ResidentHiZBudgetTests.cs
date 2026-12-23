@@ -26,6 +26,7 @@ public class ResidentHiZBudgetTests
 			Written = 195,
 			BatchRecords = MemoryMarshal.Cast<BatchRecord, uint>( batches.AsSpan() ).ToArray(),
 			Runs = [(0, default, default, 0, 128), (1, default, default, 128, 64), (2, default, default, 192, 3)],
+			Compacted = new bool[3],
 		};
 		return new BackendContext.ResidentAssignment { Plan = plan, HiZ = true };
 	}
@@ -93,5 +94,29 @@ public class ResidentHiZBudgetTests
 		Assert.IsTrue( work.SecondPhase.IsEmpty );
 		var full = BackendContext.ResidentRegion( work );
 		Assert.AreEqual( 2 * work.Plan.Written * GpuDrivenTables.InstanceStride, full.FragmentWords - full.Instances );
+	}
+
+	/// <summary>A meshlet run shrinks by the slots a rejected group's meshlets can take, and both phases have room for the rest.</summary>
+	[TestMethod]
+	public void MeshletSlotsShrinkInBothPhases()
+	{
+		// Run 0's 128 entries have two meshlet slots each
+		var work = Assignment();
+		work.Plan.Runs = [.. work.Plan.Runs, (0, default, default, 195, 256)];
+		work.Plan.Compacted = [false, false, false, true];
+		work.Plan.CompactUsed = 256;
+		work.BeginBudget();
+		work.Reject( new() { Run = 0, CompactRun = 3, CompactCount = 128, HiZCount = 24 }, 64 );
+		work.FinishBudget();
+		Assert.AreEqual( 128, work.Counts[3] );
+		Assert.AreEqual( 131u, work.Words[6] );
+		Assert.AreEqual( 131 + 128, work.Slots );
+		Assert.AreEqual( (67, 128), work.SecondPhase[3] );
+		Assert.AreEqual( 67 + 128, work.HiZSlots );
+
+		// Candidates are entries, not their meshlets' slots
+		var layout = BackendContext.ResidentRegion( work );
+		var head = ((4 * MultiDraw.Size + 15) & ~15) + ListedArguments.Size + HiZCandidates.Size;
+		Assert.AreEqual( layout.HiZ + head + 67 * HiZCandidate.Size, layout.Bytes );
 	}
 }

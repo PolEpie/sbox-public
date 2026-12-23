@@ -436,7 +436,7 @@ internal sealed partial class BackendContext
 							var surfaceFragments = FragmentCount( batch );
 							gpuCull &= surfaceFragments > 0 && (batch.Instances || batch.Owner is ResidentMeshes || transforms.InstanceSlot( batch.FirstInstance + surfaceFragments - 1 ) == transforms.InstanceSlot( batch.FirstInstance ) + surfaceFragments - 1);
 							surfaceBucket.Fragments += surfaceFragments;
-							CountMeshletChunks( surfaceBucket, batch, surfaceFragments, surfacePooled.IndexFormat );
+							CountMeshletChunks( surfaceBucket, batch, surfaceFragments, surfacePooled.IndexFormat, cull is { Shadow: true } );
 							totalFragments += surfaceFragments;
 						}
 						else if ( batch.Skinned ) LeftCpuDriven( surface.Name, shaderMode, batch.VertexCache ? "surface, no skinned GPU-driven pass" : "surface, no GPU-driven pass" );
@@ -579,7 +579,7 @@ internal sealed partial class BackendContext
 				var fragmentCount = FragmentCount( batch );
 				gpuCull &= fragmentCount > 0 && (batch.Instances || batch.Owner is ResidentMeshes || transforms.InstanceSlot( batch.FirstInstance + fragmentCount - 1 ) == transforms.InstanceSlot( batch.FirstInstance ) + fragmentCount - 1);
 				bucket.Fragments += fragmentCount;
-				CountMeshletChunks( bucket, batch, fragmentCount, pooled.IndexFormat );
+				CountMeshletChunks( bucket, batch, fragmentCount, pooled.IndexFormat, cull is { Shadow: true } );
 				totalFragments += fragmentCount;
 			}
 
@@ -1815,12 +1815,20 @@ internal sealed partial class BackendContext
 	/// </summary>
 	internal static int MeshletChunksOf( uint indexCount ) => (int)Math.Clamp( (Math.Min( indexCount / 3, MeshletChunks * ChunkMeshlets ) + ChunkMeshlets - 1) / ChunkMeshlets, 1u, MeshletChunks );
 
-	/// <summary>Count a batch's fragments' meshlet chunks (<see cref="MeshletChunksOf"/>) into its bucket, by its index size.</summary>
-	void CountMeshletChunks( GpuDrivenBucket bucket, in GpuDrivenBatch batch, int fragments, IndexFormat format )
+	/// <summary>The most indices one of a batch's fragments has.</summary>
+	static uint IndicesOf( in GpuDrivenBatch batch ) => !batch.Instances && batch.Owner is AggregateObject aggregate ? aggregate.MaxIndexCount : (uint)Math.Max( batch.Draw.IndexCount, 0 );
+
+	/// <summary>
+	/// Compacted slots each of a batch's fragments can take when the call culls meshlets: <see cref="MeshletChunksOf"/>. None
+	/// outside a shadow view unless they're an aggregate's, the only ones the culls list there.
+	/// </summary>
+	static int MeshletSlotsOf( in GpuDrivenBatch batch, bool shadow ) => shadow || !batch.Instances && batch.Owner is AggregateObject ? MeshletChunksOf( IndicesOf( batch ) ) : 0;
+
+	/// <summary>Count a batch's fragments' meshlet chunks (<see cref="MeshletSlotsOf"/>) into its bucket, by its index size.</summary>
+	static void CountMeshletChunks( GpuDrivenBucket bucket, in GpuDrivenBatch batch, int fragments, IndexFormat format, bool shadow )
 	{
-		var indexCount = !batch.Instances && batch.Owner is AggregateObject aggregate ? aggregate.MaxIndexCount : (uint)Math.Max( batch.Draw.IndexCount, 0 );
-		bucket.LargestIndices = Math.Max( bucket.LargestIndices, indexCount );
-		var chunks = fragments * MeshletChunksOf( indexCount );
+		bucket.LargestIndices = Math.Max( bucket.LargestIndices, IndicesOf( batch ) );
+		var chunks = fragments * MeshletSlotsOf( batch, shadow );
 		if ( format == IndexFormat.UInt32 ) bucket.MeshletChunks32 += chunks;
 		else bucket.MeshletChunks16 += chunks;
 	}
@@ -2491,7 +2499,7 @@ internal sealed partial class BackendContext
 			Models = keptModels,
 			Geometries = keptGeometries,
 			BatchRecords = records,
-			Groups = key.KeepsOrder ? null : ResidentGroups( batches, records, checks.Length, written, key.Meshlets, compactUsed ),
+			Groups = key.KeepsOrder ? null : ResidentGroups( batches, records, checks.Length, written, key.MeshTasks, cull.Shadow ),
 			Moved = movedWords,
 			MovedAt = movedAt,
 			Runs = CollectionsMarshal.AsSpan( cullRuns )[..runs].ToArray(),
