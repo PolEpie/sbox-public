@@ -1011,9 +1011,11 @@ public sealed partial class PassModules : IShaderModules
 		foreach ( var feature in module.Features )
 		{
 			var index = shader.FeatureIndex( feature.Name );
-			values[feature.Name] = index >= 0 && index < features.Length ? features[index] : feature.Min;
+			var value = index >= 0 && index < features.Length ? features[index] : feature.Min;
+			values[feature.Name] = module.DrawRules.IsEmpty ? value : Math.Clamp( value, feature.Min, feature.Max );
 		}
 
+		if ( !module.DrawRules.IsEmpty ) module.DrawRules.ApplyInPlace( values );
 		return values;
 	}
 

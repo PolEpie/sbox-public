@@ -24,7 +24,7 @@ public static class PassCombinations
 		// A GPU-driven form made from embedded source (EmbeddedGpuDriven) isn't the module's to check: where it doesn't compile, draws stay CPU-driven
 		var generated = module.GeneratesGpuDriven;
 		var combos = declared.Select( c => (c.Name, c.Min, Max: generated && c.Name == PassModule.GpuDrivenCombo ? c.Min : Math.Max( c.Min, c.Max )) ).ToList();
-		bool Usable( Dictionary<string, int> values ) => !SlangCompiler.OtherModes( declared, values ) && module.AllowsStatic( stage, values ) && module.Allows( stage, values ) && module.Has( stage, values );
+		bool Usable( Dictionary<string, int> values ) => !SlangCompiler.OtherModes( declared, values ) && module.Usable( stage, values );
 		return ToCheck( combos, Usable, everyUpTo, unchecked_ );
 	}
 

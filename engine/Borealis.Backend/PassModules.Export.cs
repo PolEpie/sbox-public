@@ -38,6 +38,7 @@ public sealed partial class PassModules
 			// Keep every feature in the material schema, but don't multiply stages by material-only toggles.
 			var stageFeatures = module.Features.Where( f => combos.Any( c => c.Static && c.Feature == f.Name )
 				|| otherFeatures.Contains( f.Name ) || (kind == StageKind.Pixel && renderFeatures.Contains( f.Name )) ).ToArray();
+			if ( !module.DrawRules.IsEmpty ) stageFeatures = WithRuleInputs( module, stageFeatures );
 			lookup.AddRange( stageFeatures.Where( f => !lookup.Any( c => c.Name == f.Name ) )
 				.Select( f => new RuntimeLookupCombo { Name = f.Name, Min = f.Min, Max = f.Max, Static = true, Feature = f.Name } ) );
 			foreach ( var setting in shader.Modes.SelectMany( m => m.Settings ?? [] ).GroupBy( s => s.Combo ) )
@@ -49,8 +50,8 @@ public sealed partial class PassModules
 			var seen = new HashSet<string>( StringComparer.Ordinal );
 			var compiledStages = new Dictionary<(int Generic, string Values), (ModuleStage Stage, (int Resource, Annotations Annotations)[] Samplers, RuntimeSpecialization[] Specializations)>();
 			foreach ( var mode in shader.Modes )
-				foreach ( var features in ExportCombinations( stageFeatures ) )
-					foreach ( var dynamicValues in ExportCombinations( dynamics ) )
+				foreach ( var (requested, features) in ExportCombinations( stageFeatures, module.DrawRules ) )
+					foreach ( var (_, dynamicValues) in ExportCombinations( dynamics ) )
 						for ( var generic = 0; generic <= (genericForm is not null ? 1 : 0); generic++ )
 							for ( var gpuDriven = 0; gpuDriven <= (module.HasGpuDriven( kind ) ? 1 : 0); gpuDriven++ )
 								for ( var noWaves = 0; noWaves <= (kind == StageKind.Vertex ? 1 : 0); noWaves++ )
@@ -59,10 +60,11 @@ public sealed partial class PassModules
 									if ( generic != 0 && gpuDriven != 0 ) continue;
 									var settings = Settings( mode );
 									int? Dynamic( string name ) => name == PassModule.GpuDrivenCombo ? gpuDriven : dynamicValues.TryGetValue( name, out var value ) ? value : null;
-									var asked = AskedValues( module, kind, settings, features, Dynamic );
+									var asked = AskedValues( module, kind, settings, requested, Dynamic );
 									var inputs = lookup.Select( c => c.Name == "BOREALIS_GENERIC" ? generic : c.Name == NoVertexWaves ? noWaves
-										: asked.TryGetValue( c.Name, out var value ) ? value : features.GetValueOrDefault( c.Feature ?? c.Name, c.Min ) ).ToArray();
+										: asked.TryGetValue( c.Name, out var value ) ? value : requested.GetValueOrDefault( c.Feature ?? c.Name, c.Min ) ).ToArray();
 									if ( !seen.Add( string.Join( ',', inputs ) ) ) continue;
+									if ( requested != features && gpuDriven != 0 ) asked = AskedValues( module, kind, settings, features, Dynamic );
 									var values = StageValues( module, kind, settings, features, Dynamic );
 									ModuleStage stage = null;
 									RuntimeSpecialization[] specializations = [];
@@ -152,14 +154,54 @@ public sealed partial class PassModules
 		OfflineShaders.WriteAtomic( output, PrecompiledShaderArchive.Write( runtime, sources ) );
 	}
 
-	static IEnumerable<Dictionary<string, int>> ExportCombinations( IReadOnlyList<PassCombo> combos )
+	// A rule mapped in another stage can change a feature here. Keep the inputs that decide it, including chained rules.
+	static PassCombo[] WithRuleInputs( PassModule module, PassCombo[] features )
+	{
+		var needed = features.Select( f => f.Name ).ToHashSet( StringComparer.Ordinal );
+		int count;
+		do
+		{
+			count = needed.Count;
+			foreach ( var rule in module.DrawRules.Rules )
+			{
+				var args = rule.Arguments;
+				if ( rule.Kind == "Allow" )
+				{
+					// Only earlier arguments can displace an AllowN choice.
+					for ( int i = args.Count - 1; i >= rule.Count; i-- )
+					{
+						if ( !needed.Contains( args[i].Feature ) ) continue;
+						for ( int j = 0; j < i; j++ ) needed.Add( args[j].Feature );
+						break;
+					}
+				}
+				else if ( needed.Contains( args[0].Feature ) )
+				{
+					foreach ( var argument in args ) needed.Add( argument.Feature );
+				}
+			}
+		}
+		while ( needed.Count != count );
+
+		return needed.Count == features.Length ? features : module.Features.Where( f => needed.Contains( f.Name ) ).ToArray();
+	}
+
+	// Preserve the raw lookup key, but resolve code, samplers and render states from the same features as a live draw.
+	static IEnumerable<(Dictionary<string, int> Requested, Dictionary<string, int> Resolved)> ExportCombinations( IReadOnlyList<PassCombo> combos, FeatureRules rules = null )
 	{
 		var values = combos.Select( c => c.Min ).ToArray();
+		Dictionary<string, int> Current()
+		{
+			var result = new Dictionary<string, int>( combos.Count, StringComparer.Ordinal );
+			for ( var i = 0; i < combos.Count; i++ ) result[combos[i].Name] = values[i];
+			return result;
+		}
+
 		while ( true )
 		{
-			var result = new Dictionary<string, int>( StringComparer.Ordinal );
-			for ( var i = 0; i < combos.Count; i++ ) result[combos[i].Name] = values[i];
-			yield return result;
+			var resolved = Current();
+			var changed = rules is { IsEmpty: false } && rules.ApplyInPlace( resolved );
+			yield return (changed ? Current() : resolved, resolved);
 			var at = values.Length - 1;
 			while ( at >= 0 && values[at] == combos[at].Max ) { values[at] = combos[at].Min; at--; }
 			if ( at < 0 ) yield break;

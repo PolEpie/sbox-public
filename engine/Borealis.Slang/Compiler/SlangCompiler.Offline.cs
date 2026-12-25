@@ -96,11 +96,10 @@ public sealed partial class SlangCompiler
 			foreach ( var stage in Enum.GetValues<StageKind>() )
 			{
 				if ( !module.MayHave( stage ) ) continue;
-				foreach ( var values in Combinations( module.Combos( stage ) ) )
+				// A mode sets its own S_MODE_ combo, one at a time, and only a combo some mode sets is ever other than its first value;
+				// then what the rules allow and has an entry point
+				foreach ( var values in OfflineCombinations( module, stage ) )
 				{
-					// A mode sets its own S_MODE_ combo, one at a time, and only a combo some mode sets is ever other than its first value;
-					// then what the rules allow and has an entry point
-					if ( !Drawable( module, stage, values ) || !module.AllowsStatic( stage, values ) || !module.Allows( stage, values ) || !module.Has( stage, values ) ) continue;
 					// A GPU-driven form made from embedded source that doesn't compile leaves its draws CPU-driven: the module still compiles
 					var optional = values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1 && module.GeneratesGpuDriven;
 					jobs.Add( Report( Timed( () => offline.CompilePassAsync( module, stage, values, CompilePriority.Background() ) ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}", optional ) );
@@ -325,7 +324,7 @@ public sealed partial class SlangCompiler
 	/// time and only a mode some draw has (<see cref="Drawable"/>), what the rules allow, with an entry point.
 	/// </summary>
 	public static IEnumerable<Dictionary<string, int>> OfflineCombinations( PassModule module, StageKind stage ) =>
-		module.MayHave( stage ) ? Combinations( module.Combos( stage ) ).Where( v => Drawable( module, stage, v ) && module.AllowsStatic( stage, v ) && module.Allows( stage, v ) && module.Has( stage, v ) ) : [];
+		module.MayHave( stage ) ? Combinations( module.Combos( stage ) ).Where( v => Drawable( module, stage, v ) && module.Usable( stage, v ) ) : [];
 
 	/// <summary>Whether a draw can have these values: one mode's combo set at most, and none no mode sets (<see cref="PassModule.Settable"/>).</summary>
 	static bool Drawable( PassModule module, StageKind stage, Dictionary<string, int> values ) =>
@@ -334,7 +333,7 @@ public sealed partial class SlangCompiler
 	/// <summary>
 	/// Bump this archive identity when pass-stage discovery or generic variant coverage changes.
 	/// </summary>
-	internal const string PassStages = "pass+stages2+generic1+modes1";
+	internal const string PassStages = "pass+stages2+generic1+modes1+features1";
 
 	/// <summary>Whether more than one mode's combo (<c>S_MODE_*</c>) is set: no mode draws with two.</summary>
 	internal static bool OtherModes( IReadOnlyList<PassCombo> combos, Dictionary<string, int> values ) =>

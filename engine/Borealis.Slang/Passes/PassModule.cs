@@ -52,6 +52,8 @@ public sealed partial class PassModule
 	readonly Dictionary<StageKind, IReadOnlyList<PassCombo>> combos = new();
 	readonly Dictionary<StageKind, List<(string Kind, string[] Arguments)>> rules = new();
 	readonly Dictionary<StageKind, List<(string Kind, string[] Arguments)>> staticRules = new();
+	Dictionary<StageKind, FeatureRules> comboFeatures;
+	internal FeatureRules DrawRules { get; private set; } = FeatureRules.None;
 	readonly HashSet<StageKind> stages = new();
 	readonly HashSet<StageKind> gpuDriven = new();
 	readonly Dictionary<StageKind, string> gpuDrivenConditions = new();
@@ -109,6 +111,7 @@ public sealed partial class PassModule
 		var missing = false;
 		var hasStandardVertex = false;
 		var hasStandardPixel = false;
+		var hasFeatureRules = text.Contains( "FeatureRule", StringComparison.Ordinal );
 		PassPreprocessor.Includer include = ( from, name ) =>
 		{
 			var normalized = name.Replace( '\\', '/' );
@@ -116,6 +119,7 @@ public sealed partial class PassModule
 			if ( normalized.Equals( "common/pixel.hlsl", StringComparison.OrdinalIgnoreCase ) || normalized.Equals( "sbox/pixel.slangh", StringComparison.OrdinalIgnoreCase ) ) hasStandardPixel = true;
 			var found = Include( from, name );
 			missing |= found is null;
+			if ( !hasFeatureRules && found is { } file ) hasFeatureRules = file.Text.Contains( "FeatureRule", StringComparison.Ordinal );
 			return found;
 		};
 
@@ -220,7 +224,50 @@ public sealed partial class PassModule
 
 		// Use the archive's declarations for private headers omitted from the player's install.
 		if ( missing && SlangOutput.Of( Path )?.DeclarationsOf( Text ) is { } declarations ) ReadDeclarations( declarations );
+		if ( hasFeatureRules && Features.Count > 0 && !Declaration.HasMaterial ) MapFeatureRules();
 	}
+
+	// Only a one-to-one mapping lets a stage's combo values prove a material feature rule was broken.
+	void MapFeatureRules()
+	{
+		var material = FeatureRuleCompiler.Read( this );
+		if ( material.IsEmpty ) return;
+
+		var used = new HashSet<FeatureRules.Rule>();
+		foreach ( var (stage, list) in combos )
+		{
+			if ( !list.Any( c => c.Static && c.Feature is not null ) || !Has( stage ) ) continue;
+			var mapped = new Dictionary<string, string>( StringComparer.Ordinal );
+			foreach ( var combo in list )
+			{
+				if ( !combo.Static || combo.Feature is not { } name || combo.Min != 0 || ModeSets( combo.Name ) ) continue;
+				if ( list.Count( c => c.Static && c.Feature == name ) != 1 ) continue;
+				if ( Features.Any( f => f.Name == name && f.Min == 0 && f.Max == combo.Max ) ) mapped.Add( name, combo.Name );
+			}
+
+			var projected = new List<FeatureRules.Rule>();
+			foreach ( var rule in material.Rules )
+			{
+				if ( !rule.Arguments.All( a => mapped.ContainsKey( a.Feature ) ) ) continue;
+				// A static fallback can clear a prerequisite. Clearing a value cannot break an ordinary Allow rule.
+				if ( staticRules[stage].Count != 0 && (rule.Kind != "Allow" || rule.Arguments.Any( a => a.Value == 0 )) ) continue;
+				// Clearing a feature that already matches zero needn't change the combination.
+				if ( rule.Kind == "Allow" ? rule.Arguments.Skip( rule.Count ).Any( a => a.Value == 0 ) : rule.Arguments[0].Value == 0 ) continue;
+
+				projected.Add( rule with { Arguments = rule.Arguments.Select( a => (mapped[a.Feature], a.Value) ).ToArray() } );
+				used.Add( rule );
+			}
+
+			if ( projected.Count > 0 ) (comboFeatures ??= new())[stage] = new FeatureRules( projected );
+		}
+
+		if ( used.Count > 0 ) DrawRules = new FeatureRules( material.Rules.Where( used.Contains ).ToArray() );
+	}
+
+	// Only rejected candidates are changed by applying feature rules. Callers discard them.
+	internal bool Usable( StageKind stage, Dictionary<string, int> values ) =>
+		(comboFeatures is null || !comboFeatures.TryGetValue( stage, out var features ) || !features.ApplyInPlace( values )) &&
+		AllowsStatic( stage, values ) && Allows( stage, values ) && Has( stage, values );
 
 	/// <summary>
 	/// What it declares, includes and all: its features, each stage's combos, rules and GPU-driven condition, its stages and
@@ -984,9 +1031,10 @@ public sealed partial class PassModule
 	/// for a static one and naming nothing (<c>Mode( Depth );</c>). One no mode sets (an include's S_MODE_DEPTH in a
 	/// shader without a Depth mode) is 0 in every draw, as the engine reads modes (Borealis.Backend's PassModules).
 	/// </summary>
-	public bool Settable( string combo )
+	public bool Settable( string combo ) => !combo.StartsWith( "S_MODE_", StringComparison.Ordinal ) || ModeSets( combo );
+
+	bool ModeSets( string combo )
 	{
-		if ( !combo.StartsWith( "S_MODE_", StringComparison.Ordinal ) ) return true;
 		var modes = Standalone ? Modes : ModesComment().Matches( Text ).Select( m => (m.Groups["name"].Value, m.Groups["args"].Value.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries )) ).ToList();
 		foreach ( var (name, arguments) in modes )
 		{
