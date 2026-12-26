@@ -36,12 +36,6 @@ internal sealed partial class AggregateRenderFeature
 
 		public int Version;
 
-		/// <summary>
-		/// <see cref="Version"/> of its batches before <see cref="InstancedDeviceFrom"/>, which <see cref="PatchInstanced"/>
-		/// leaves alone: the device's plans of only those survive a patch (<see cref="PlanOf"/>).
-		/// </summary>
-		public int PlanVersion;
-
 		/// <summary>Triangles and fragments of all its batches, for the stats.</summary>
 		public long Triangles;
 		public int Fragments;
@@ -452,21 +446,6 @@ internal sealed partial class AggregateRenderFeature
 	/// <summary>Resident list selected during preparation, or null.</summary>
 	internal ResidentList ResidentFor( ViewPass pass ) => pass.State<Batches>( this ).Resident;
 
-	int instancedPatchFrame = -2;
-	bool instancedChurning;
-
-	/// <summary>
-	/// Only consecutive patches leave the instanced groups out of the plan. On the first unchanged frame, plan the
-	/// whole list again: drawing every tile separately for each view costs more than rebuilding the plan once.
-	/// </summary>
-	internal (int Version, int Batches) PlanOf( ResidentList list )
-	{
-		if ( !instancedChurning ) return (list.Version, list.DeviceCount);
-
-		// Don't split off a lone surface into its own indirect call. Bucket it with the streaming instances.
-		return list.InstancedFragmentsFrom <= 1 ? default : (list.PlanVersion, list.InstancedDeviceFrom);
-	}
-
 	/// <summary>
 	/// Resolve residency once per view and frame. Either feature can prepare first.
 	/// </summary>
@@ -542,8 +521,7 @@ internal sealed partial class AggregateRenderFeature
 			foreach ( var pass in residentViews )
 			{
 				if ( pass.State<Batches>( this ).Resident is not { } list ) continue;
-				var (version, batches) = PlanOf( list );
-				into.Add( CullFor( pass, true, list, version, batches ) );
+				into.Add( CullFor( pass, true, list, list.Version, list.DeviceCount ) );
 			}
 		}
 	}
@@ -598,7 +576,6 @@ internal sealed partial class AggregateRenderFeature
 		}
 
 		var animatedCasters = RenderHost.Current?.Shadows.AnimatedCasters ?? true;
-		instancedChurning = false;
 
 		var sameWorld = ReferenceEquals( world, residentWorld ) && meshesWanted == residentMeshes && overlaysWanted == residentOverlays && volumesKey == residentVolumesKey
 			&& !meshesLeftChanged && !overlaysStale && !settled && programs == residentPrograms && animatedCasters == residentAnimatedCasters;
@@ -747,7 +724,7 @@ internal sealed partial class AggregateRenderFeature
 		if ( changed ) DropResidentLists();
 		else
 		{
-			if ( instancedChanged ) PatchInstanced( transforms.Generation );
+			if ( instancedChanged ) PatchInstanced();
 			if ( settling ) DropSettledLists();
 			else if ( allKept && !instancedChanged ) KeepQuiet( world, transforms, firstInstance );
 		}
@@ -760,13 +737,11 @@ internal sealed partial class AggregateRenderFeature
 	int patchedVersion;
 
 	/// <summary>
-	/// Rebuild the instanced suffix of each list and retain unchanged owners. A new list version invalidates view membership
-	/// marks and the device's plans of the whole list; those of the batches before the suffix are kept (<see cref="PlanOf"/>).
+	/// Rebuild the instanced suffix of each list and retain unchanged owners. A new list version invalidates device
+	/// plans and view membership marks.
 	/// </summary>
-	void PatchInstanced( int frame )
+	void PatchInstanced()
 	{
-		instancedChurning = frame == instancedPatchFrame + 1;
-		instancedPatchFrame = frame;
 		foreach ( var kept in instancedOwners.Values ) kept.Version = -1;
 		foreach ( var ((casters, mask), list) in residentLists )
 		{
@@ -1290,7 +1265,7 @@ internal sealed partial class AggregateRenderFeature
 	/// <summary>
 	/// Keep the lists when only instanced objects came, went or moved to another index (clutter streaming chunks in and out):
 	/// their aggregates and meshes stay, what they held of the old instanced members is let go, and the refresh patches their
-	/// instanced groups (<see cref="PatchInstanced"/>) instead of making every list, and every view's plan, again.
+	/// instanced groups (<see cref="PatchInstanced"/>) instead of making every list again.
 	/// </summary>
 	void KeepListsForInstanced()
 	{
@@ -1503,7 +1478,7 @@ internal sealed partial class AggregateRenderFeature
 		if ( residentLists.TryGetValue( (casters, mask), out var list ) ) return list;
 
 		using var zone = Zones.ResidentLists.Start();
-		list = new ResidentList { Version = residentVersion, PlanVersion = residentVersion };
+		list = new ResidentList { Version = residentVersion };
 		listedVersion = residentVersion;
 		if ( list.Holds.Length < residentWorld.Count ) list.Holds = new bool[residentWorld.Count];
 		var settles = Settles( casters );

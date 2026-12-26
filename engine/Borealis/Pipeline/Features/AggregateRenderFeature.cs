@@ -499,8 +499,7 @@ internal sealed partial class AggregateRenderFeature : RenderFeature
 			foreach ( var item in meshDraws ) Meshes.WriteGpuDrivenBatch( view, item, depth, forceDepthOnly, out list[count++] );
 		}
 
-		var (planVersion, planBatches) = resident is not null ? PlanOf( resident ) : (0, 0);
-		context.DrawGpuDriven( mode, alone ? deviceBatches : list.AsSpan( 0, count ), args.AsSpan( 0, argCount ), transforms, depthBias, slopeBias, drawn, CullFor( view, depth, resident, planVersion, planBatches ) );
+		context.DrawGpuDriven( mode, alone ? deviceBatches : list.AsSpan( 0, count ), args.AsSpan( 0, argCount ), transforms, depthBias, slopeBias, drawn, CullFor( view, depth, resident, resident?.Version ?? 0, residentCount ) );
 
 		// Batches the device counted what survived of (not mesh draws, which the CPU culled): the caller counts the rest
 		var counted = Math.Min( context.GpuCountedBatches, residentCount + batches.Length );

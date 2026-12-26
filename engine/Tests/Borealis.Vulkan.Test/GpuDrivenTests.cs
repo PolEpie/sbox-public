@@ -622,10 +622,11 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// Consecutive placement changes reuse the aggregates' plan. The first quiet frame plans the instances again.
+	/// Placements that move, come and go draw as the views' own batches do on every frame, the ones between a change and
+	/// its new transform run included, and a frame like the last makes no plan.
 	/// </summary>
 	[TestMethod]
-	public void InstancesChangedEveryFrameKeepTheAggregatesPlans()
+	public void InstancesChangedEveryFrameDrawWhereTheyAre()
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
@@ -680,9 +681,9 @@ public class GpuDrivenTests : RenderGpuTest
 			}
 
 			// Use the same placement changes in both paths so the shadow history matches.
-			byte[] Move( float shift, bool resident )
+			byte[] Move( float shift, bool resident, int count = 5 )
 			{
-				instances.SetInstances( Placements( shift ), default );
+				instances.SetInstances( Placements( shift )[^count..], default );
 				return Frame( resident );
 			}
 
@@ -690,8 +691,10 @@ public class GpuDrivenTests : RenderGpuTest
 			Frame( false );
 			Move( 15, false );
 			var hidden = Move( 10000, false );
+			var fewer = Move( 0, false, 3 );
 			var own = Move( 0, false );
 			Assert.IsTrue( Different( own, hidden ) > 0, "the instances are visible at their original positions" );
+			Assert.IsTrue( Different( own, fewer ) > 0, "the instances taken away were visible" );
 			var feature = system.GetFeature<Borealis.Features.AggregateRenderFeature>();
 			var hits = backend.GpuDrivenPlanHits;
 			byte[] resident = null;
@@ -701,33 +704,24 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.AreEqual( 0, Different( own, resident ), "resident draws what the views' own batches do" );
 
 			var patches = feature.InstancedPatches;
-			Move( 15, true );
-			var list = feature.ResidentFor( system.MainPass );
-			Assert.AreEqual( list.DeviceCount, feature.PlanOf( list ).Batches, "one change keeps the instances in the plan" );
-
-			// Stream out of view, then back in while the aggregates keep their plan.
-			Assert.AreEqual( 0, Different( hidden, Move( 10000, true ) ), "the instances left the view" );
-			var builds = backend.GpuDrivenPlanBuilds;
 			for ( int i = 0; i < 5; i++ )
 			{
 				var visible = i % 2 == 0;
-				hits = backend.GpuDrivenPlanHits;
-				var churning = Move( visible ? 0 : 10000, true );
-				Assert.IsTrue( backend.GpuDrivenPlanHits > hits, $"change {i}: the aggregates drawn from their plan" );
-				Assert.AreEqual( 0, Different( visible ? own : hidden, churning ), $"change {i}: visibility follows the placements" );
+				Assert.AreEqual( 0, Different( visible ? own : hidden, Move( visible ? 0 : 10000, true ) ), $"change {i}: visibility follows the placements" );
 			}
-			Assert.IsTrue( feature.InstancedPatches > patches, "the changes patched the lists" );
-			Assert.AreEqual( builds, backend.GpuDrivenPlanBuilds, "no rebuild during consecutive changes" );
 
-			var quiet = Frame( true );
-			Assert.IsTrue( backend.GpuDrivenPlanBuilds > builds, "the first quiet frame plans the whole list" );
-			builds = backend.GpuDrivenPlanBuilds;
+			// Another count takes a new transform run, which the frame of the change doesn't have yet
+			for ( int i = 0; i < 3; i++ )
+				Assert.AreEqual( 0, Different( fewer, i == 0 ? Move( 0, true, 3 ) : Frame( true ) ), $"placements taken away, frame {i}" );
+			for ( int i = 0; i < 3; i++ )
+				Assert.AreEqual( 0, Different( own, i == 0 ? Move( 0, true ) : Frame( true ) ), $"placements put back, frame {i}" );
+			Assert.IsTrue( feature.InstancedPatches > patches, "the changes patched the lists" );
+
+			var builds = backend.GpuDrivenPlanBuilds;
 			hits = backend.GpuDrivenPlanHits;
-			var settled = Frame( true );
-			Assert.AreEqual( builds, backend.GpuDrivenPlanBuilds, "the next frame makes no plan" );
+			Assert.AreEqual( 0, Different( own, Frame( true ) ), "the plan draws the same instances" );
+			Assert.AreEqual( builds, backend.GpuDrivenPlanBuilds, "a frame like the last makes no plan" );
 			Assert.IsTrue( backend.GpuDrivenPlanHits > hits, "drawn from a plan" );
-			Assert.AreEqual( 0, Different( own, quiet ), "the rebuild draws the same instances" );
-			Assert.AreEqual( 0, Different( own, settled ), "the full plan draws the same instances" );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally
