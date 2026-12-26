@@ -79,6 +79,44 @@ public class ResidentChurnTests
 	}
 
 	/// <summary>
+	/// An aggregate takes its transform slot the frame after it's added. Clutter that changes on that very frame doesn't
+	/// keep it out of the lists.
+	/// </summary>
+	[TestMethod]
+	public void InstancedObjectsChangingAsAnAggregateSettlesInKeepItResident()
+	{
+		var device = HeadlessRenderHost.Headless;
+		(device.ResidentAggregates, device.ResidentMeshes) = (true, true);
+		try
+		{
+			var world = new RenderWorld();
+			var clutter = new InstancedMeshObject { Mesh = InstancedMeshTests.ModelWithLods() };
+			clutter.SetInstances( [new Transform( new Vector3( 10, -2, 0 ) )], default );
+			world.Add( clutter );
+
+			using var system = new RenderSystem { DepthPrepass = false };
+			Borealis.Shadows.ShadowMapper.ResetCache();
+			var aggregates = system.GetFeature<AggregateRenderFeature>();
+			var view = LookingDownX();
+			for ( int i = 0; i < 3; i++ ) CollectAndPrepare( system, world, view );
+
+			var aggregate = AggregateTests.TestAggregate();
+			aggregate.IsStatic = true;
+			world.Add( aggregate );
+			CollectAndPrepare( system, world, view );
+			Assert.IsFalse( aggregates.ResidentFor( system.MainPass ).Holds[aggregate.Index], "no slot on its first frame" );
+
+			clutter.Fade = new DistanceFade( 30, 50 );
+			for ( int i = 0; i < 3; i++ ) CollectAndPrepare( system, world, view );
+			Assert.IsTrue( aggregates.ResidentFor( system.MainPass ).Holds[aggregate.Index], "resident once it has one" );
+		}
+		finally
+		{
+			(device.ResidentAggregates, device.ResidentMeshes) = (false, false);
+		}
+	}
+
+	/// <summary>
 	/// Clutter streaming in and out: instanced objects added, removed (another moving into its place) and emptied patch the
 	/// lists' instanced groups, and never make the lists again.
 	/// </summary>

@@ -663,8 +663,9 @@ internal sealed partial class AggregateRenderFeature
 			var index = member.Index;
 			if ( member.DrawVersion != drawVersions[index] || member.CastShadows != obj.CastShadows || member.GameLayers != obj.GameLayers || member.IsStatic != obj.IsStatic )
 			{
-				// Only its own groups change: the rescan keeps the lists and the refresh patches them (KeepListsForInstanced)
-				Rescan( world, transforms.Generation );
+				// Only its own groups change: the rescan keeps the lists and the refresh patches them (KeepListsForInstanced).
+				// Not what this refresh already found of the aggregates: their members are updated, so the next wouldn't see it
+				Rescan( world, changed || settling ? -1 : transforms.Generation );
 				RefreshResident( world, transforms );
 				return;
 			}
